@@ -35,7 +35,7 @@ import { autoFlight, flightClock, flyoverOf, insertKey, keyFlight, keyTimes, key
 import { VIDEO_HOLD, titleStrength } from "../lib/video";
 import { drawOverlay, holeTitle, overlayShow, type HoleTitle } from "./flyTitle";
 import { Forest, forestDetail, type TreeSpot, TREES_SEEN, TREES_SHADOW, woodsCrownWidth } from "../three/treeKit";
-import { leafThin, treeLodZoom } from "../three/ezShapes";
+import { growingLater, growTree, leafThin, NOT_GROWN, treeLodZoom, type ToGrow } from "../three/ezShapes";
 import { BRUSH } from "../lib/brushSpots";
 import { brushOnly } from "../lib/brushSpots";
 import { applyEdit, brushStroke, kindOf, levelOf, type BrushKind as PaintKind } from "../lib/areaBrush";
@@ -371,6 +371,9 @@ export class CourseView {
    * while the view is still, so opening a course or changing it never holds the page for the whole
    * lot at once (on a phone that was half a minute); what was there stays until its new one's in. */
   private slowQueue = new Map<string, { sig: string; make: () => THREE.Object3D | null; group: THREE.Group }>();
+  /** Tree models a course just opened needs grown (a first visit's: see three/ezShapes'
+   * growingLater), a few each frame while the view is still; its trees are made once all are. */
+  private toGrow: ToGrow = new Map();
   /** Something new made, not yet drawn once with every level of detail showing (see warmUp). */
   private needWarm = true;
   private warmed = new WeakSet<THREE.Object3D>();
@@ -1728,7 +1731,7 @@ export class CourseView {
       await new Promise(r => setTimeout(r, 150));
       while (this.paintedPending && left()) await pause();
       // (and the woods and the rest still being made)
-      while (this.slowQueue.size && left()) await pause();
+      while ((this.slowQueue.size || this.toGrow.size) && left()) await pause();
       if (this.flyWait === wait) this.cb.onFlyWait("detail");
       await this.detailReady;
       if (this.flyWait === wait) this.cb.onFlyWait("textures");
@@ -2433,7 +2436,8 @@ export class CourseView {
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     const dt = this.clock.getDelta();
-    if (this.slowQueue.size && (this.flyWait || this.stillFor() > 150)) this.drainSlow();
+    if (this.toGrow.size && (this.flyWait || this.stillFor() > 150)) this.growStep();
+    else if (this.slowQueue.size && (this.flyWait || this.stillFor() > 150)) this.drainSlow();
     // (not in the middle of a drag: the whole scene readied for each step of it costs more than the step)
     else if (this.needWarm && !this.slowQueue.size && !this.capturing && !this.dragging && this.stillFor() > 300) { this.needWarm = false; this.warmUp(); }
     else if ((this.pondsDirty || this.picturing) && !this.slowQueue.size && !this.needWarm && !this.warming && !this.capturing && !this.fly && this.stillFor() > 600) this.pictureStep();
@@ -3522,6 +3526,9 @@ export class CourseView {
     // (the placed trees' batch made again from what they are now, next time it's drawn, if a tree changed)
     if (!same) this.placedBatchDirty = true;
     const seen = new Set<string>();
+    // (a course just opened, or its tree models still growing: its trees whose models aren't grown
+    // yet wait for them, see growStep)
+    const opening = this.objects.size === 0, growing = opening || this.toGrow.size > 0;
     for (const item of doc.course.items) {
       if (item.type === "label" || item.type === "area" || item.type === "line") continue;
       seen.add(item.id);
@@ -3534,8 +3541,8 @@ export class CourseView {
           this.itemsGroup.remove(entry.obj);
           disposeObjectDeep(entry.obj);
         }
-        const obj = this.buildObject(item);
-        if (!obj) continue;
+        const obj = growing && item.type === "tree" ? this.buildTreeLater(item) : this.buildObject(item);
+        if (!obj) { if (entry) this.objects.delete(item.id); continue; }
         this.tagObject(obj, item.id);
         entry = { obj, sig };
         this.objects.set(item.id, entry);
@@ -3557,6 +3564,27 @@ export class CourseView {
       this.shadowsDirty = true;
       this.placedBatchDirty = true;
     }
+    // (only a few to grow: grown now and the trees made, as for any change)
+    if (opening && this.toGrow.size && this.toGrow.size <= 8) { this.growStep(Infinity, false); this.syncItemsAll(); }
+  }
+  /** A tree made, or null (noted in toGrow) when its model isn't grown yet. */
+  private buildTreeLater(item: CourseItem) {
+    try { return growingLater(this.toGrow, () => this.buildObject(item)); } catch (e) { if (e === NOT_GROWN) return null; throw e; }
+  }
+  /** Grows the tree models waiting until `budget` ms have gone (one at least); all grown, the trees
+   * waiting for them are made (`thenMake`). */
+  private growStep(budget = 8, thenMake = true) {
+    const t0 = performance.now();
+    for (const [key, g] of this.toGrow) {
+      this.toGrow.delete(key);
+      growTree(g.shape, g.spec);
+      if (performance.now() - t0 > budget) break;
+    }
+    if (this.toGrow.size || !thenMake || !this.doc) return;
+    this.syncItems();
+    this.settling();
+    this.needWarm = true;
+    this.dirty = true;
   }
 
   // ------------------------------------------------------------------ scene sync: drawn shapes
@@ -4654,11 +4682,12 @@ export class CourseView {
 
   /** Every slow piece made now (a flight, a picture: all of it in). */
   finishBuilding() {
+    if (this.toGrow.size) this.growStep(Infinity);
     if (this.slowQueue.size) { this.drainSlow(Infinity); this.invalidate(); }
   }
   /** Whether slow pieces are still waiting to be made (for tests). */
   building() {
-    return this.slowQueue.size > 0;
+    return this.slowQueue.size > 0 || this.toGrow.size > 0;
   }
 
   // ------------------------------------------------------------------ selection and hover

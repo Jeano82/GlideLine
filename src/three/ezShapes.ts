@@ -713,15 +713,34 @@ const templateOf = (barkType: string, leafType: string) => {
   return t;
 };
 
+// ---------------------------------------------------------------- growing that can wait
+// A course opened on a first visit needs a hundred tree models or so grown, a second or two on a
+// computer (far more on a phone), and grown all at once the page can't be clicked meanwhile; kept
+// ones still take a while to make ready. While `growingLater` runs, a tree model not made yet isn't
+// made: it's noted in `waiting` and NOT_GROWN thrown; the 3D view makes them a few at a time over
+// the frames after (`growTree`) and then makes those trees, the very same ones.
+export const NOT_GROWN = new Error("tree model not grown yet");
+export type ToGrow = Map<string, { shape: TreeShape; spec: TreeSpec }>;
+let later: ToGrow | null = null;
+export const growingLater = <T>(waiting: ToGrow, fn: () => T): T => {
+  const was = later;
+  later = waiting;
+  try { return fn(); } finally { later = was; }
+};
+/** Grows one noted tree model now (nothing if it's grown already). */
+export const growTree = (shape: TreeShape, spec: TreeSpec) => { ezTree(shape, spec, "near"); };
+
 /** A tree's three versions, at height 1 standing on the origin (grown once per spec). */
 export const ezTree = (shape: TreeShape, spec: TreeSpec, detail: Detail): TreeProto => {
   const key = keyOf(spec);
   let g = grown.get(key);
   if (!g) {
+    if (later?.has(key)) throw NOT_GROWN;
     const t = prepare(spec);
     // (grown before, the same settings: kept in the browser; else grown now, and kept)
     const fp = fingerprint(t.options);
     const hit = kept.get(fp);
+    if (later) { later.set(key, { shape, spec }); throw NOT_GROWN; }
     let bark0: THREE.BufferGeometry, leaves0: THREE.BufferGeometry, levels: Kept["levels"], box: THREE.Box3;
     let made: EzTree | null = null;
     const madeOrTemplate = () => (made ??= templateOf(t.options.bark.type, t.options.leaves.type));
@@ -737,7 +756,8 @@ export const ezTree = (shape: TreeShape, spec: TreeSpec, detail: Detail): TreePr
       leaves0 = t.leavesMesh.geometry as THREE.BufferGeometry;
       box = new THREE.Box3().setFromObject(t);
       const bk = toGeo(bark0), lv = toGeo(leaves0);
-      if (bk && lv) { const k: Kept = { k: fp, at: Date.now(), bark: bk, leaves: lv, levels, box: [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z], barkType: t.options.bark.type, leafType: t.options.leaves.type }; kept.set(fp, k); keepTree(k); }
+      // (its copy held only till it's written: grown now, this visit has it in `grown`)
+      if (bk && lv) keepTree({ k: fp, at: Date.now(), bark: bk, leaves: lv, levels, box: [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z], barkType: t.options.bark.type, leafType: t.options.leaves.type });
     }
     // (bark keeps ez-tree's own colors on our growths only: its presets' tints are near white)
     const ownBark = CUSTOM[spec.preset] ? t.options.bark.tint : undefined;

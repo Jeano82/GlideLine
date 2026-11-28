@@ -35,7 +35,7 @@ import { autoFlight, flightClock, flyoverOf, insertKey, keyFlight, keyTimes, key
 import { VIDEO_HOLD, titleStrength } from "../lib/video";
 import { drawOverlay, holeTitle, overlayShow, type HoleTitle } from "./flyTitle";
 import { Forest, forestDetail, type TreeSpot, TREES_SEEN, TREES_SHADOW, woodsCrownWidth } from "../three/treeKit";
-import { growingLater, growTree, leafThin, NOT_GROWN, treeLodZoom, type ToGrow } from "../three/ezShapes";
+import { growingLater, growTree, holdGrown, leafThin, NOT_GROWN, treeLodZoom, type ToGrow } from "../three/ezShapes";
 import { BRUSH } from "../lib/brushSpots";
 import { brushOnly } from "../lib/brushSpots";
 import { applyEdit, brushStroke, kindOf, levelOf, type BrushKind as PaintKind } from "../lib/areaBrush";
@@ -61,6 +61,7 @@ import { grassMaps, grassTerrain } from "./grassMaps";
 import type { FlightFrames, FlyoverVideo, FrameInfo, RecordOptions } from "./flyoverVideo";
 import type { LocationMark, P, ViewCallbacks, ViewDoc, ViewInfo, ViewTool } from "./types";
 import { toast } from "../state/toast";
+import { setPointerDragging } from "../state/course";
 import { turnable } from "../lib/turn";
 import { timed } from "../lib/perfLog";
 
@@ -376,7 +377,9 @@ export class CourseView {
   private toGrow: ToGrow = new Map();
   /** Something new made, not yet drawn once with every level of detail showing (see warmUp). */
   private needWarm = true;
-  private warmed = new WeakSet<THREE.Object3D>();
+  /** What's been drawn once, with the material it had then (a material swapped since: new again). */
+  private warmed = new WeakMap<THREE.Object3D, THREE.Material | THREE.Material[]>();
+  private isWarm(o: THREE.Object3D) { return this.warmed.get(o) === (o as THREE.Mesh).material; }
   private detailReady: Promise<unknown> = Promise.resolve();
   private fly: { pts: THREE.Vector3[]; look: THREE.Vector3[]; fov: number[]; t: number; dur: number; play: number; at: (t: number) => number; done?: () => void; title?: HoleTitle; paused?: boolean; hold?: boolean } | null = null;
   /** A hole whose line is being plotted by hand, and its turns so far (from the tee). */
@@ -1373,6 +1376,7 @@ export class CourseView {
 
   dispose() {
     this.disposed = true;
+    this.growDone();
     this.offParts();
     cancelAnimationFrame(this.raf);
     clearTimeout(this.grassTimer);
@@ -3527,9 +3531,9 @@ export class CourseView {
     // (the placed trees' batch made again from what they are now, next time it's drawn, if a tree changed)
     if (!same) this.placedBatchDirty = true;
     const seen = new Set<string>();
-    // (a course just opened, or its tree models still growing: its trees whose models aren't grown
-    // yet wait for them, see growStep)
-    const opening = this.objects.size === 0, growing = opening || this.toGrow.size > 0;
+    // (a course just opened: its trees whose models aren't grown yet wait for them, see growStep, as
+    // they do on any change while those still grow; a tree changed or added meanwhile is made at once)
+    const opening = this.objects.size === 0;
     for (const item of doc.course.items) {
       if (item.type === "label" || item.type === "area" || item.type === "line") continue;
       seen.add(item.id);
@@ -3537,25 +3541,29 @@ export class CourseView {
       if (same && entry && entry.item === item && item.type !== "tee" && item.type !== "basket") continue;
       if (item.type === "tree") this.placedBatchDirty = true;
       const sig = this.signature(item);
+      let before: number[] | null = null;
       if (!entry || entry.sig !== sig) {
         if (entry) {
           this.itemsGroup.remove(entry.obj);
           disposeObjectDeep(entry.obj);
         }
-        const obj = growing && item.type === "tree" ? this.buildTreeLater(item) : this.buildObject(item);
+        const later = item.type === "tree" && (opening || (!entry && this.toGrow.size > 0 && this.treesWaiting.has(item.id)));
+        const obj = later ? this.buildTreeLater(item) : this.buildObject(item);
         if (!obj) { if (entry) this.objects.delete(item.id); continue; }
         this.tagObject(obj, item.id);
         entry = { obj, sig };
         this.objects.set(item.id, entry);
         this.itemsGroup.add(obj);
         this.shadowsDirty = true;
-      }
+      } else before = entry.obj.matrix.elements.slice();
       entry.item = item;
       this.place(entry.obj, item);
       // (an item stays where it's placed: its matrices worked out here, not again every frame for
       // the thousands of parts the trees, tees and baskets are made of)
       entry.obj.userData.placed = true;
       entry.obj.updateMatrixWorld(true);
+      // (moved or turned, as a tee is when its hole bends: its shadow follows)
+      if (before && entry.obj.matrix.elements.some((v, k) => v !== before![k])) this.shadowsDirty = true;
     }
     for (const [id, entry] of this.objects) {
       if (seen.has(id)) continue;
@@ -3566,11 +3574,23 @@ export class CourseView {
       this.placedBatchDirty = true;
     }
     // (only a few to grow: grown now and the trees made, as for any change)
-    if (opening && this.toGrow.size && this.toGrow.size <= 8) { this.growStep(Infinity, false); this.syncItemsAll(); }
+    if (opening && this.toGrow.size && this.toGrow.size <= 8) { this.growStep(Infinity, false); this.syncItemsAll(); this.growDone(); }
   }
-  /** A tree made, or null (noted in toGrow) when its model isn't grown yet. */
+  /** The trees waiting for their models (made once all are grown). */
+  private treesWaiting = new Set<string>();
+  /** A tree made, or null (noted in toGrow, and the tree in treesWaiting) when its model isn't grown yet. */
   private buildTreeLater(item: CourseItem) {
-    try { return growingLater(this.toGrow, () => this.buildObject(item)); } catch (e) { if (e === NOT_GROWN) return null; throw e; }
+    try { return growingLater(this.toGrow, () => this.buildObject(item)); } catch (e) {
+      if (e !== NOT_GROWN) throw e;
+      this.treesWaiting.add(item.id);
+      // (the models grown meanwhile all kept till their trees are made)
+      holdGrown(true);
+      return null;
+    }
+  }
+  private growDone() {
+    this.treesWaiting.clear();
+    holdGrown(false);
   }
   /** Grows the tree models waiting until `budget` ms have gone (one at least); all grown, the trees
    * waiting for them are made (`thenMake`). */
@@ -3583,6 +3603,7 @@ export class CourseView {
     }
     if (this.toGrow.size || !thenMake || !this.doc) return;
     this.syncItems();
+    this.growDone();
     this.settling();
     this.needWarm = true;
     this.dirty = true;
@@ -4549,7 +4570,7 @@ export class CourseView {
     // (only what's new: every thing in the scene asked again for its shader was a fifth of a second
     // each time, on every change that made something; the scene's lights and sky as they are)
     const fresh: THREE.Object3D[] = [];
-    this.scene.traverse(o => { if (((o as THREE.Mesh).isMesh || (o as THREE.Line).isLine || (o as THREE.Points).isPoints) && !this.warmed.has(o) && !this.compiled.has(o)) fresh.push(o); });
+    this.scene.traverse(o => { if (((o as THREE.Mesh).isMesh || (o as THREE.Line).isLine || (o as THREE.Points).isPoints) && !this.isWarm(o) && !this.compiled.has(o)) fresh.push(o); });
     for (const o of fresh) if (!(o as THREE.Mesh).isMesh) this.compiled.add(o);
     const only = { traverse: (fn: (o: THREE.Object3D) => void) => fresh.forEach(fn), traverseVisible: () => {} } as unknown as THREE.Object3D;
     let waiting: Set<THREE.Material>;
@@ -4574,7 +4595,7 @@ export class CourseView {
   private compiled = new WeakSet<THREE.Object3D>();
   private warmDraw() {
     const meshes: THREE.Mesh[] = [];
-    this.scene.traverse(o => { if ((o as THREE.Mesh).isMesh && !this.warmed.has(o)) meshes.push(o as THREE.Mesh); });
+    this.scene.traverse(o => { if ((o as THREE.Mesh).isMesh && !this.isWarm(o)) meshes.push(o as THREE.Mesh); });
     if (!meshes.length) return;
     const was = meshes.map(m => ({ m, visible: m.visible, count: (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count : -1 }));
     for (const { m } of was) { m.visible = true; if ((m as THREE.InstancedMesh).isInstancedMesh && (m as THREE.InstancedMesh).count === 0) (m as THREE.InstancedMesh).count = 1; }
@@ -4602,7 +4623,7 @@ export class CourseView {
       for (const l of lights) l.layers.disable(WARM);
       this.renderer.setScissorTest(scissor);
       this.renderer.setScissor(box);
-      for (const w of was) { w.m.layers.disable(WARM); w.m.visible = w.visible; if (w.count >= 0) (w.m as THREE.InstancedMesh).count = w.count; this.warmed.add(w.m); }
+      for (const w of was) { w.m.layers.disable(WARM); w.m.visible = w.visible; if (w.count >= 0) (w.m as THREE.InstancedMesh).count = w.count; this.warmed.set(w.m, w.m.material); }
       this.dirty = true;
     }
   }
@@ -6730,6 +6751,8 @@ export class CourseView {
   private setDragging(on: boolean) {
     if (this.dragging === on) return;
     this.dragging = on;
+    // (the checks hold to the course as it was till it's let go: state/course useCheckedDoc)
+    setPointerDragging(on);
     if (!on) this.openingDragging = false;
     this.syncSeeThrough();
     // (underbrush out of sight while dragging, where the device needs it: a big wood's thousands

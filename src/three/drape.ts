@@ -127,6 +127,11 @@ const segDistance = (segs: number[], s: number, x: number, y: number) => {
 /** Segments sorted into squares of the plan (`size` ft), so a point's nearest is looked for only
  * among those in the squares round it: the same answer as trying every one, without trying them all. */
 const edgeGrid = (segs: number[], size = 32) => {
+  // (a point not a number, or edges over a span too wide for the squares: every edge tried, as before)
+  const every = { distance(x: number, y: number, max: number) { let d = max; for (let s = 0; s < segs.length; s += 4) d = Math.min(d, segDistance(segs, s, x, y)); return d; } };
+  let lo = Infinity, hi = -Infinity;
+  for (const v of segs) { if (!Number.isFinite(v)) return every; if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (segs.length && (hi - lo) / size > 100_000) return every;
   const cells = new Map<number, number[]>(), key = (i: number, j: number) => i * 1048576 + j;
   for (let s = 0; s < segs.length; s += 4) {
     const i0 = Math.floor(Math.min(segs[s], segs[s + 2]) / size), i1 = Math.floor(Math.max(segs[s], segs[s + 2]) / size);
@@ -138,6 +143,7 @@ const edgeGrid = (segs: number[], size = 32) => {
   return {
     /** A plan point's distance to the nearest segment, up to `max`. */
     distance(x: number, y: number, max: number) {
+      if (!Number.isFinite(max) || !Number.isFinite(x) || !Number.isFinite(y)) return every.distance(x, y, max);
       let d = max;
       round++;
       const ci = Math.floor(x / size), cj = Math.floor(y / size), far = Math.ceil(max / size) + 1;

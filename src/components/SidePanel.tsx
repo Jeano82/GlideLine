@@ -583,8 +583,10 @@ const gapOptions = (units: CourseDoc["units"]) => [{ value: 0, label: "Auto" }, 
  * safe distance between holes. */
 export function ReviewStep() {
   const doc = useCourse(s => s.doc);
-  const all = courseIssues(doc);
-  const { open, ignored } = openIssues(doc, all);
+  // (as the problems count and the map show them: while something is dragged, as it was)
+  const checked = useCheckedDoc();
+  const all = courseIssues(checked);
+  const { open, ignored } = openIssues(checked, all);
   // (the worst first)
   const issues = [...open].sort((a, b) => SEVERITY[a.level] - SEVERITY[b.level]);
   const ignore = (id: string, off: boolean) =>

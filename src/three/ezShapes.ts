@@ -727,6 +727,10 @@ export const growingLater = <T>(waiting: ToGrow, fn: () => T): T => {
   later = waiting;
   try { return fn(); } finally { later = was; }
 };
+/** While trees wait for their models (`on`), the models grown are all kept, however many: none let go
+ * before its trees are made (and grown again). */
+let holding = false;
+export const holdGrown = (on: boolean) => { holding = on; };
 /** Grows one noted tree model now (nothing if it's grown already). */
 export const growTree = (shape: TreeShape, spec: TreeSpec) => { ezTree(shape, spec, "near"); };
 
@@ -798,7 +802,7 @@ export const ezTree = (shape: TreeShape, spec: TreeSpec, detail: Detail): TreePr
     }
     grown.set(key, g);
     // (a tree's own shapes, set by hand, don't pile up: the oldest of those go)
-    if (grown.size > 400) for (const k of grown.keys()) { if (grown.size <= 360) break; if (!POOL.has(k)) grown.delete(k); }
+    if (grown.size > 400 && !holding) for (const k of grown.keys()) { if (grown.size <= 360) break; if (!POOL.has(k)) grown.delete(k); }
   }
   return g[detail];
 };

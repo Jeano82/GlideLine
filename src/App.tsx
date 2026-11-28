@@ -29,6 +29,7 @@ import { SiteReady, readyFacts, type ReadyFact } from "./components/SiteReady";
 import { TeeViewHud } from "./components/TeeViewHud";
 import { CameraHud } from "./components/CameraHud";
 import { MapDesigner } from "./components/MapDesigner";
+import { startMapAhead } from "./components/mapAhead";
 import { usePageShown } from "./state/exportPick";
 import { ExportProgressPill } from "./components/ExportProgress";
 import { Button, HELP_EVENT } from "./components/ui";
@@ -189,6 +190,8 @@ export default function App() {
   const readOnly = useCourse(s => s.readOnly);
   // (and none left chosen: the map acts as Select for a viewer)
   useEffect(() => { if (readOnly && useEditor.getState().tool !== "select") useEditor.getState().set({ tool: "select", dragSelect: false }); }, [readOnly]);
+  // (the Map step's painting made ahead while the course is designed: ready when it opens)
+  useEffect(() => { if (!readOnly) startMapAhead(); }, [readOnly]);
   // (?timing=1: how long Hand painted's trees took to paint, each time, for measuring on a device)
   useEffect(() => {
     if (!new URLSearchParams(location.search).has("timing")) return;

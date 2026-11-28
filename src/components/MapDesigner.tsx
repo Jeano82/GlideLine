@@ -20,12 +20,27 @@ import { PieceToolbar, type Drawn } from "./PieceToolbar";
 import { fontsIn, loadFont } from "../lib/fontLoad";
 import { fitTexts } from "../lib/fitText";
 import { pieceFont } from "../lib/pieces";
-import type { PaperSize } from "../types";
+import type { CourseDoc, PaperSize } from "../types";
 
 /** A phone or small tablet (touch first, small screen). */
 const PHONE = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches && typeof screen !== "undefined" && Math.min(screen.width, screen.height) < 900;
 
 type Preview = "map" | "sign" | "page" | "scorecard";
+/** What the Map step shows for its tab (`only`: as Export shows it) and the hole its printouts are of. */
+export const shownPage = (doc: CourseDoc, tabId: "general" | Preview, hole: string | null, activeHole: string | null, only = false) => {
+  const general = tabId === "general" && !only;
+  const preview: Preview = tabId === "general" ? (general && doc.holes.length ? "sign" : "map") : tabId;
+  const holeId = hole && doc.holes.some(h => h.id === hole) ? hole : activeHole && doc.holes.some(h => h.id === activeHole) ? activeHole : doc.holes[0]?.id ?? null;
+  return { general, preview, holeId };
+};
+/** The page as the Map step's preview draws it (its painting a slice at a time, `onPainted` heard
+ * when it's ready). */
+export const drawPage = (doc: CourseDoc, relief: Parameters<typeof renderPoster>[1], preview: Preview, holeId: string | null) => withLivePaint(PHONE ? 1500 : 2400, () => {
+  if (preview === "sign" && holeId) return renderTeeSign(doc, holeId, doc.style.signSize ?? "18x12", relief);
+  if (preview === "page" && holeId) return renderHolePage(doc, holeId, doc.style.holePageSize ?? "letter", relief);
+  if (preview === "scorecard") return renderScorecard(doc);
+  return renderPoster(doc, relief);
+});
 type Box = { x: number; y: number; w: number; h: number };
 const parseBox = (s: string): Box => { const [x, y, w, h] = s.split(" ").map(Number); return { x, y, w, h }; };
 /** A color as the page draws it ("rgb(…)"), as #rrggbb (none: not a plain color). */
@@ -49,10 +64,10 @@ export function MapDesigner({ compact = false, topInset = 0, bottomInset = 0, pr
   // (the Map step's tab: General shows a tee sign, where most of its settings go, to look at;
   // with no hole yet, the course map)
   const tabId = useEditor(e => e.designTab);
-  const general = tabId === "general" && !only;
-  const preview: Preview = tabId === "general" ? (general && doc.holes.length ? "sign" : "map") : tabId;
-  const setPreview = (id: Preview | "general") => useEditor.getState().set({ designTab: id });
   const hole = useEditor(e => e.designHole);
+  const activeHole = useEditor(e => e.activeHoleId);
+  const { general, preview, holeId } = shownPage(doc, tabId, hole, activeHole, only);
+  const setPreview = (id: Preview | "general") => useEditor.getState().set({ designTab: id });
   const setHole = (id: string) => useEditor.getState().set({ designHole: id });
   // (the course's sizes: the same ones Export prints)
   const signSize: SignSize = useCourse(c => c.doc.style.signSize) ?? "18x12";
@@ -69,8 +84,6 @@ export function MapDesigner({ compact = false, topInset = 0, bottomInset = 0, pr
   useEffect(() => { setZoom(null); setWhole(false); }, [tabId, signSize, pageSize, paper]);
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
-  const activeHole = useEditor(e => e.activeHoleId);
-  const holeId = hole && doc.holes.some(h => h.id === hole) ? hole : activeHole && doc.holes.some(h => h.id === activeHole) ? activeHole : doc.holes[0]?.id ?? null;
 
   useEffect(() => {
     const el = box.current;
@@ -242,12 +255,8 @@ export function MapDesigner({ compact = false, topInset = 0, bottomInset = 0, pr
   // How far the painting under way is (shown over the page while it paints)
   const [painting, setPainting] = useState<number | null>(null);
   useEffect(() => onPaintProgress(setPainting), []);
-  const page = useMemo(() => withLivePaint(PHONE ? 1500 : 2400, () => {
-    if (preview === "sign" && holeId) return renderTeeSign(doc, holeId, signSize, relief);
-    if (preview === "page" && holeId) return renderHolePage(doc, holeId, pageSize, relief);
-    if (preview === "scorecard") return renderScorecard(doc);
-    return renderPoster(doc, relief);
-  }), [doc, relief, preview, holeId, signSize, pageSize, painted]);
+  // (the sizes as the course has them: `drawPage` reads them from it)
+  const page = useMemo(() => drawPage(doc, relief, preview, holeId), [doc, relief, preview, holeId, signSize, pageSize, painted]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Everything on the page picked, moved and sized like in Canva, the same on the course map, a tee
   // sign, a hole page and the scorecard: a click picks (and the toolbar over it holds its

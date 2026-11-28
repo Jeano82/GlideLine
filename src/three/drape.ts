@@ -26,6 +26,22 @@ export const clipToBox = (poly: P[], x0: number, y0: number, x1: number, y1: num
   return out;
 };
 
+/** How far up and down (plan y) a triangle reaches between x = x0 and x = x1: [lowest, highest]
+ * ([Infinity, -Infinity] where it doesn't reach there). */
+const spanIn = (tri: P[], x0: number, x1: number): [number, number] => {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < 3; i++) {
+    const a = tri[i], b = tri[(i + 1) % 3];
+    if (a.x >= x0 && a.x <= x1) { lo = Math.min(lo, a.y); hi = Math.max(hi, a.y); }
+    if (a.x !== b.x) for (const x of [x0, x1]) {
+      const t = (x - a.x) / (b.x - a.x);
+      if (t >= 0 && t <= 1) { const y = a.y + (b.y - a.y) * t; lo = Math.min(lo, y); hi = Math.max(hi, y); }
+    }
+  }
+  // (a hair wider: a cell only touching it gives nothing anyway)
+  return [lo - 1e-6, hi + 1e-6];
+};
+
 const area2 = (pts: P[]) => pts.reduce((s, p, i) => { const q = pts[(i + 1) % pts.length]; return s + p.x * q.y - q.x * p.y; }, 0);
 
 /**
@@ -55,14 +71,15 @@ export const drapedPolygon = (outline: P[], groundAt: (x: number, y: number) => 
         for (const p of up ? [a, c, b] : [a, b, c]) pos.push(p.x, groundAt(p.x, p.y) + lift, p.y);
       }
     };
-    const segs = edges ? segmentsOf(edges) : null;
+    const segs = edges ? edgeGrid(segmentsOf(edges)) : null;
     // (how near the edge a cell is cut finer: the fade and its ragged reach, and the cell itself)
     const reach = feather * 1.4 + cell * 0.71;
-    const near = new Map<string, boolean>();
+    const near = new Map<number, Map<number, boolean>>();
     const nearEdge = (cx: number, cy: number) => {
-      const key = `${cx},${cy}`;
-      let v = near.get(key);
-      if (v === undefined) near.set(key, (v = distanceTo(segs!, cx + cell / 2, cy + cell / 2, reach) < reach));
+      let row = near.get(cx);
+      if (!row) near.set(cx, (row = new Map()));
+      let v = row.get(cy);
+      if (v === undefined) row.set(cy, (v = segs!.distance(cx + cell / 2, cy + cell / 2, reach) < reach));
       return v;
     };
     // (at most 8 across a cell: a big shape's coarse cells stay within reason)
@@ -71,7 +88,11 @@ export const drapedPolygon = (outline: P[], groundAt: (x: number, y: number) => 
       const tri = t.map(k => poly[k]);
       const tx = tri.map(p => p.x), ty = tri.map(p => p.y);
       for (let cx = Math.floor(Math.min(...tx) / cell) * cell; cx < Math.max(...tx); cx += cell) {
+        // (where the triangle lies across this column: the cells above and below it are passed
+        // over at once, not cut against it for nothing. A long thin triangle's box is mostly empty.)
+        const [lo, hi] = spanIn(tri, cx, cx + cell);
         for (let cy = Math.floor(Math.min(...ty) / cell) * cell; cy < Math.max(...ty); cy += cell) {
+          if (cy + cell < lo || cy > hi) continue;
           const piece = clipToBox(tri, cx, cy, cx + cell, cy + cell);
           if (piece.length < 3 || Math.abs(area2(piece)) < 1e-6) continue;
           if (!segs || n < 2 || !nearEdge(cx, cy)) { fan(piece); continue; }
@@ -96,27 +117,55 @@ const segmentsOf = (lines: P[][]) => {
   for (const l of lines) for (let i = 0; i + 1 < l.length; i++) segs.push(l[i].x, l[i].y, l[i + 1].x, l[i + 1].y);
   return segs;
 };
-/** A plan point's distance to the nearest segment, up to `max`. */
-const distanceTo = (segs: number[], x: number, y: number, max: number) => {
-  let d = max;
+/** One segment's distance from a plan point. */
+const segDistance = (segs: number[], s: number, x: number, y: number) => {
+  const ax = segs[s], ay = segs[s + 1], bx = segs[s + 2], by = segs[s + 3];
+  const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+  const t = len > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len)) : 0;
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+};
+/** Segments sorted into squares of the plan (`size` ft), so a point's nearest is looked for only
+ * among those in the squares round it: the same answer as trying every one, without trying them all. */
+const edgeGrid = (segs: number[], size = 32) => {
+  const cells = new Map<number, number[]>(), key = (i: number, j: number) => i * 1048576 + j;
   for (let s = 0; s < segs.length; s += 4) {
-    const ax = segs[s], ay = segs[s + 1], bx = segs[s + 2], by = segs[s + 3];
-    if (x < Math.min(ax, bx) - d || x > Math.max(ax, bx) + d || y < Math.min(ay, by) - d || y > Math.max(ay, by) + d) continue;
-    const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
-    const t = len > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len)) : 0;
-    d = Math.min(d, Math.hypot(x - ax - t * dx, y - ay - t * dy));
+    const i0 = Math.floor(Math.min(segs[s], segs[s + 2]) / size), i1 = Math.floor(Math.max(segs[s], segs[s + 2]) / size);
+    const j0 = Math.floor(Math.min(segs[s + 1], segs[s + 3]) / size), j1 = Math.floor(Math.max(segs[s + 1], segs[s + 3]) / size);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const k = key(i, j); const c = cells.get(k); if (c) c.push(s); else cells.set(k, [s]); }
   }
-  return d;
+  const stamp = new Int32Array(segs.length / 4 + 1);
+  let round = 0;
+  return {
+    /** A plan point's distance to the nearest segment, up to `max`. */
+    distance(x: number, y: number, max: number) {
+      let d = max;
+      round++;
+      const ci = Math.floor(x / size), cj = Math.floor(y / size), far = Math.ceil(max / size) + 1;
+      const look = (i: number, j: number) => {
+        const c = cells.get(key(i, j));
+        if (c) for (const s of c) { if (stamp[s / 4] === round) continue; stamp[s / 4] = round; d = Math.min(d, segDistance(segs, s, x, y)); }
+      };
+      // (ring by ring outward from its own square, till no square farther out could hold a nearer one)
+      for (let r = 0; r <= far && (r - 1) * size < d; r++) {
+        if (!r) { look(ci, cj); continue; }
+        for (let k = -r; k <= r; k++) { look(ci + k, cj - r); look(ci + k, cj + r); }
+        for (let k = -r + 1; k <= r - 1; k++) { look(ci - r, cj + k); look(ci + r, cj + k); }
+      }
+      return d;
+    }
+  };
 };
 /** Each corner's (x, z) plan distance to the nearest of `lines`, up to `max` (each spot worked out
  * once, however many triangles share it). */
 const edgeDistances = (pos: number[], lines: P[][], max: number) => {
-  const segs = segmentsOf(lines);
-  const out = new Float32Array(pos.length / 3), seen = new Map<string, number>();
+  const grid = edgeGrid(segmentsOf(lines));
+  const out = new Float32Array(pos.length / 3), seen = new Map<number, Map<number, number>>();
   for (let v = 0; v < out.length; v++) {
-    const x = pos[v * 3], y = pos[v * 3 + 2], key = `${x},${y}`;
-    let d = seen.get(key);
-    if (d === undefined) seen.set(key, (d = distanceTo(segs, x, y, max)));
+    const x = pos[v * 3], y = pos[v * 3 + 2];
+    let row = seen.get(x);
+    if (!row) seen.set(x, (row = new Map()));
+    let d = row.get(y);
+    if (d === undefined) row.set(y, (d = grid.distance(x, y, max)));
     out[v] = d;
   }
   return out;

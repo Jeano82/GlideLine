@@ -10,7 +10,7 @@ import { ViewToggle } from "./ViewToggle";
 import { PlotPill } from "./DrawBar";
 import { CourseView } from "../viewport/CourseView";
 import type { ViewDoc, ViewInfo } from "../viewport/types";
-import { changeDoc, useCourse, useEditor, updateItem, updateHole, useCourse as courseStore } from "../state/course";
+import { changeDoc, useCheckedDoc, useCourse, useEditor, updateItem, updateHole, useCourse as courseStore } from "../state/course";
 import { addBrushSection, addDrawn, addPatch, adoptTree, addHole, boxSelect, cutStretch, moveGroup, placeAt, select } from "../state/actions";
 import { courseIssues, courseStats, openIssues } from "../lib/holeStats";
 import { activeLayout, holeLabel } from "../lib/course";
@@ -157,7 +157,9 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
     const t = window.setTimeout(() => setShadeUrl(hillshadeUrl(doc.terrainHeights, doc.gridSize, doc.canvas.width, doc.canvas.height, doc.style.reliefScale ?? 1, doc.style.steepRock)), 60);
     return () => window.clearTimeout(t);
   }, [shadeOn, doc.terrainHeights, doc.gridSize, doc.canvas, doc.style.reliefScale, doc.style.steepRock]);
-  const issues = useMemo(() => (ed.step === "design" ? openIssues(doc, courseIssues(doc)).open : null), [ed.step, doc]);
+  // (as they were before a drag, until it's let go)
+  const checked = useCheckedDoc();
+  const issues = useMemo(() => (ed.step === "design" ? openIssues(checked, courseIssues(checked)).open : null), [ed.step, checked]);
   // From a tee and in flyovers: the ground in the Design look (the painted map), not the photo
   // (from a tee: the editor's own pick, or for a viewer the course's look for viewers)
   const paintedOn = ((!!ed.teeView && !viewOnly && ed.flyGround === "painted") || show.painted) && !!doc.holes.length;

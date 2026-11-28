@@ -357,6 +357,11 @@ if (typeof localStorage !== "undefined") {
 
 export const editor = () => useEditor.getState();
 
+/** The course as its checks see it: while something is being dragged, the course as it was before
+ * (the checks take tens of ms on a big course, too long to work out again at every step of a drag);
+ * once it's let go, the course as it is. */
+export const useCheckedDoc = () => useCourse(s => s.gestureStart ?? s.doc);
+
 // Read access for the automated tests and debugging in the browser console.
 if (typeof window !== "undefined") {
   (window as any).__dgCourse = () => useCourse.getState().doc;

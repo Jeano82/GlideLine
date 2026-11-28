@@ -265,7 +265,10 @@ export class CourseView {
   private fx = new THREE.Group();
   private labelsLayer: HTMLDivElement;
   private handlesLayer: HTMLDivElement;
-  private objects = new Map<string, { obj: THREE.Object3D; sig: string }>();
+  private objects = new Map<string, { obj: THREE.Object3D; sig: string; item?: CourseItem }>();
+  /** What the things' looks and places were last made from besides themselves (the course's style,
+   * holes and layouts, the ground): while it's the same, a thing that hasn't changed is left be. */
+  private itemsFrom: { style: unknown; holes: unknown; layouts: unknown; hv: number } | null = null;
   private shapes = new Map<string, { obj: THREE.Object3D; sig: string }>();
   private overlays = new Map<string, Overlay>();
   private handles: Handle[] = [];
@@ -654,7 +657,7 @@ export class CourseView {
       this.heightsRef = doc.heights;
       this.heightsVersion++;
     }
-    const groundChanged = this.ground.update(doc);
+    this.ground.update(doc);
     const made = performance.now();
     this.syncItems();
     this.syncShapes();
@@ -667,8 +670,12 @@ export class CourseView {
     this.updateLimits();
     this.placeSun();
     // (while a point or a shape is dragged, the shadows stay as they were until it's let go: every
-    // tree and bush drawn again into them at each step makes a big wood crawl)
-    if (groundChanged || !prev || prev.sun !== doc.sun) this.shadowsDirty = true;
+    // tree and bush drawn again into them at each step makes a big wood crawl. The ground's paint
+    // changed (a tee moved repaints the fairway under it) leaves its shadows as they are)
+    // (the sun by its settings: it comes as a new object with every change to the course)
+    const a = prev?.sun, b = doc.sun;
+    const sunMoved = a !== b && (!a || !b || a.azimuth !== b.azimuth || a.altitude !== b.altitude || a.shadows !== b.shadows || a.light !== b.light);
+    if (this.ground.shaped || !prev || sunMoved) this.shadowsDirty = true;
     else if (prev.course.items !== doc.course.items) { if (this.dragging) this.shadowsAfterDrag = true; else this.shadowsDirty = true; }
     if (!this.fitted && this.size.width > 1) {
       this.fitted = true;
@@ -2427,7 +2434,8 @@ export class CourseView {
     this.raf = requestAnimationFrame(this.loop);
     const dt = this.clock.getDelta();
     if (this.slowQueue.size && (this.flyWait || this.stillFor() > 150)) this.drainSlow();
-    else if (this.needWarm && !this.slowQueue.size && !this.capturing && this.stillFor() > 300) { this.needWarm = false; this.warmUp(); }
+    // (not in the middle of a drag: the whole scene readied for each step of it costs more than the step)
+    else if (this.needWarm && !this.slowQueue.size && !this.capturing && !this.dragging && this.stillFor() > 300) { this.needWarm = false; this.warmUp(); }
     else if ((this.pondsDirty || this.picturing) && !this.slowQueue.size && !this.needWarm && !this.warming && !this.capturing && !this.fly && this.stillFor() > 600) this.pictureStep();
     this.gliding = this.controls.update(dt);
     if (this.gliding) this.dirty = true;
@@ -3493,18 +3501,34 @@ export class CourseView {
   }
 
   private syncItems() {
+    const had = this.shadowsDirty;
     timed("3D things made again", () => this.syncItemsAll());
+    this.shadowsLater(had);
+  }
+  /** While something is dragged, what was made again for it throws its shadow once it's let go (as a
+   * thing moved does): the sun's shadows drawn again at every step of a drag cost more than the
+   * step itself. `had`: whether they were to be drawn again anyway. */
+  private shadowsLater(had: boolean) {
+    if (this.dragging && !had && this.shadowsDirty) { this.shadowsDirty = false; this.shadowsAfterDrag = true; }
   }
   private syncItemsAll() {
     const doc = this.doc!;
-    // (the placed trees' batch made again from what they are now, next time it's drawn)
-    this.placedBatchDirty = true;
+    // (a thing that is just as it was, on the same ground in the same style, is left as it is: a
+    // tee dragged doesn't make the course's thousand trees work out their looks and places again.
+    // Tees and baskets always are: a tee turns to its hole's line, and both carry the hole's number.)
+    const from = { style: doc.course.style, holes: doc.course.holes, layouts: doc.course.layouts, hv: this.heightsVersion }, was = this.itemsFrom;
+    const same = !!was && was.style === from.style && was.holes === from.holes && was.layouts === from.layouts && was.hv === from.hv;
+    this.itemsFrom = from;
+    // (the placed trees' batch made again from what they are now, next time it's drawn, if a tree changed)
+    if (!same) this.placedBatchDirty = true;
     const seen = new Set<string>();
     for (const item of doc.course.items) {
       if (item.type === "label" || item.type === "area" || item.type === "line") continue;
       seen.add(item.id);
-      const sig = this.signature(item);
       let entry = this.objects.get(item.id);
+      if (same && entry && entry.item === item && item.type !== "tee" && item.type !== "basket") continue;
+      if (item.type === "tree") this.placedBatchDirty = true;
+      const sig = this.signature(item);
       if (!entry || entry.sig !== sig) {
         if (entry) {
           this.itemsGroup.remove(entry.obj);
@@ -3518,6 +3542,7 @@ export class CourseView {
         this.itemsGroup.add(obj);
         this.shadowsDirty = true;
       }
+      entry.item = item;
       this.place(entry.obj, item);
       // (an item stays where it's placed: its matrices worked out here, not again every frame for
       // the thousands of parts the trees, tees and baskets are made of)
@@ -3530,6 +3555,7 @@ export class CourseView {
       disposeObjectDeep(entry.obj);
       this.objects.delete(id);
       this.shadowsDirty = true;
+      this.placedBatchDirty = true;
     }
   }
 
@@ -3543,7 +3569,9 @@ export class CourseView {
   /** Ground shapes' geometry kept while their look changes (see three/drape's DrapeCache). */
   private draped = new DrapeCache();
   private syncShapes() {
+    const had = this.shadowsDirty;
     timed("3D shapes made again", () => this.syncShapesAll());
+    this.shadowsLater(had);
     // (the kept geometries no shape uses any more: freed)
     const used = new Set<THREE.BufferGeometry>();
     for (const { obj } of this.shapes.values()) obj.traverse(o => { const g = (o as THREE.Mesh).geometry; if (g?.userData.shared) used.add(g); });

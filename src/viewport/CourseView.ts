@@ -1377,6 +1377,7 @@ export class CourseView {
   dispose() {
     this.disposed = true;
     this.growDone();
+    this.warmTarget?.dispose();
     this.offParts();
     cancelAnimationFrame(this.raf);
     clearTimeout(this.grassTimer);
@@ -4591,6 +4592,7 @@ export class CourseView {
   private warming = false;
   /** Shaders made for what's new: its drawing waits for the next frame (warmDraw). */
   private warmPending = false;
+  private warmTarget: THREE.WebGLRenderTarget | null = null;
   /** Lines and points whose shaders are made (meshes: `warmed`). */
   private compiled = new WeakSet<THREE.Object3D>();
   private warmDraw() {
@@ -4599,9 +4601,16 @@ export class CourseView {
     if (!meshes.length) return;
     const was = meshes.map(m => ({ m, visible: m.visible, count: (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count : -1 }));
     for (const { m } of was) { m.visible = true; if ((m as THREE.InstancedMesh).isInstancedMesh && (m as THREE.InstancedMesh).count === 0) (m as THREE.InstancedMesh).count = 1; }
-    // (drawn on the screen itself, one pixel of it, just before a frame is drawn over it in the same
-    // tick: drawn into a picture of their own instead, each needed a second shader, never used on screen)
-    const scissor = this.renderer.getScissorTest(), box = this.renderer.getScissor(new THREE.Vector4());
+    // (drawn into a tiny picture of their own, marked as three marks a headset's view: its shaders the
+    // screen's, the same tone and colors; unmarked, each needed a second shader never used on screen.
+    // Drawn on the screen itself instead, scissored, the software renderer set up every triangle at
+    // full size: a third slower)
+    const target = (this.warmTarget ??= (() => {
+      const t = new THREE.WebGLRenderTarget(4, 4);
+      t.texture.colorSpace = this.renderer.outputColorSpace;
+      (t as THREE.WebGLRenderTarget & { isXRRenderTarget: boolean }).isXRRenderTarget = true;
+      return t;
+    })());
     // (only the new ones drawn: on a layer of their own for the moment, the camera seeing only it)
     const WARM = 31, mask = this.camera.layers.mask;
     for (const { m } of was) m.layers.enable(WARM);
@@ -4613,16 +4622,13 @@ export class CourseView {
     try {
       timed("3D warmed up", () => {
         this.camera.layers.set(WARM);
-        this.renderer.setRenderTarget(null);
-        this.renderer.setScissor(0, 0, 1, 1);
-        this.renderer.setScissorTest(true);
+        this.renderer.setRenderTarget(target);
         this.renderer.render(this.scene, this.camera);
       });
     } finally {
       this.camera.layers.mask = mask;
       for (const l of lights) l.layers.disable(WARM);
-      this.renderer.setScissorTest(scissor);
-      this.renderer.setScissor(box);
+      this.renderer.setRenderTarget(null);
       for (const w of was) { w.m.layers.disable(WARM); w.m.visible = w.visible; if (w.count >= 0) (w.m as THREE.InstancedMesh).count = w.count; this.warmed.set(w.m, w.m.material); }
       this.dirty = true;
     }

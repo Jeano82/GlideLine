@@ -2497,7 +2497,8 @@ export class CourseView {
       return;
     }
     this.dirty = false;
-    if (this.warmPending) { this.warmPending = false; this.warmDraw(); }
+    // (the frame drawn next is this one: no other asked for after it)
+    if (this.warmPending) { this.warmPending = false; this.warmDraw(); this.dirty = false; }
     const now = performance.now();
     // Frame after frame (something moving, a picture on every tick): how long each took, to keep
     // the frame rate up. Only ticks that drew one after the other count, so the pauses between

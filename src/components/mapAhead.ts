@@ -13,10 +13,21 @@ const sleep = (ms: number) => new Promise<void>(res => setTimeout(res, ms));
 /** Seconds the course stays unchanged before its painting is begun. */
 const SETTLE_MS = 3000;
 
+/** A computer with room to spare: not a phone or tablet (touch first), nor a device with under 8 GB.
+ * A phone shares its memory with the graphics chip: a big course's painting beside its 3D view (a
+ * few hundred MB more) made one take the 3D view's drawing away, the map left white. There, the
+ * Map step paints when it opens, and the painting kept on the device shows at once next time. */
+const roomy = () => {
+  try {
+    const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    return !matchMedia("(pointer: coarse)").matches && (mem === undefined || mem >= 8);
+  } catch { return false; }
+};
+
 let started = false;
-/** Starts painting ahead (once for the page). */
+/** Starts painting ahead (once for the page; never on a phone or a device short of memory). */
 export const startMapAhead = () => {
-  if (started || typeof window === "undefined") return;
+  if (started || typeof window === "undefined" || !roomy()) return;
   started = true;
   // (each change of the course or of the page the Map step opens on: a new turn, the last let go)
   let turn = 0;

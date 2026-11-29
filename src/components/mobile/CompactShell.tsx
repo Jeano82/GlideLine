@@ -17,7 +17,7 @@ import { EXAMPLE_ID } from "../../lib/example";
 import { courseIssues, courseStats, courseTotals, holeStats, openIssues, playsOf } from "../../lib/holeStats";
 import { fmtArea, fmtDist, fmtElev } from "../../lib/units";
 import { deleteSelection, duplicateSelection, select } from "../../state/actions";
-import { getDoc, useCheckedDoc, useCourse, useEditor, type Step, changeDoc } from "../../state/course";
+import { getDoc, useCourse, useEditor, type Step, changeDoc } from "../../state/course";
 import { deleteRecent, newCourse, openCourseFile, openRecent, recentCourses, saveCourseFile } from "../../state/files";
 import type { PlanMeta } from "../../lib/storage";
 import type { CourseItem, Hole, P } from "../../types";
@@ -133,15 +133,13 @@ function useMode() {
 
 /** The course's one-line summary: holes and par. */
 function useSummary() {
-  const doc = useCourse(s => s.doc), checked = useCheckedDoc();
-  // (the checks as they were before a drag, until it's let go)
-  const issues = useMemo(() => openIssues(checked, courseIssues(checked)).open.length, [checked]);
+  const doc = useCourse(s => s.doc);
   return useMemo(() => {
     const stats = courseStats(doc);
     const t = courseTotals(doc, stats);
     // (a hole with two numbers counts twice, as on the scorecard)
-    return { holes: doc.holes.reduce((n, h) => n + playsOf(doc, h.id), 0), par: t.par, complete: t.complete, length: t.length, issues, units: doc.units };
-  }, [doc, issues]);
+    return { holes: doc.holes.reduce((n, h) => n + playsOf(doc, h.id), 0), par: t.par, complete: t.complete, length: t.length, issues: openIssues(doc, courseIssues(doc)).open.length, units: doc.units };
+  }, [doc]);
 }
 
 // ---------------------------------------------------------------------------------- steps

@@ -18,8 +18,6 @@ type CourseStore = {
   gestureStart: CourseDoc | null;
   /** View only (a course shared with you to look at): nothing changes it but opening another. */
   readOnly: boolean;
-  /** Something being dragged on the map with the pointer right now (set by the map's view). */
-  dragging: boolean;
   /** Changes the document. With history (the default) it is one undo step. */
   change: (fn: (doc: CourseDoc) => Partial<CourseDoc>, history?: boolean) => void;
   /** Ends a gesture of live changes as one undo step. */
@@ -40,7 +38,6 @@ export const useCourse = create<CourseStore>()((set, get) => ({
   future: [],
   gestureStart: null,
   readOnly: false,
-  dragging: false,
   change: (fn, history = true) => {
     const { doc, past, gestureStart, readOnly } = get();
     if (readOnly) return;
@@ -359,13 +356,6 @@ if (typeof localStorage !== "undefined") {
 }
 
 export const editor = () => useEditor.getState();
-
-/** The course as its checks see it: while something is dragged on the map, the course as it was
- * before (the checks take tens of ms on a big course, too long to work out again at every step of a
- * drag); once it's let go, and for every other change (typing, a slider), the course as it is. */
-export const useCheckedDoc = () => useCourse(s => (s.dragging && s.gestureStart) || s.doc);
-/** The map's view telling whether something is being dragged with the pointer. */
-export const setPointerDragging = (on: boolean) => { if (useCourse.getState().dragging !== on) useCourse.setState({ dragging: on }); };
 
 // Read access for the automated tests and debugging in the browser console.
 if (typeof window !== "undefined") {

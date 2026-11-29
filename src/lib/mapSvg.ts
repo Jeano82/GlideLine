@@ -11,12 +11,11 @@ import { GOV_CREDITS } from "./geo/usgov";
 import { DHM_CREDIT } from "./geo/dkArea";
 import { latitudeOf, sunFromOf } from "./mapLook";
 import { AMENITY_KINDS, AREA_KINDS, CIRCLE_ONE_FT, FIELD_KINDS, FT_PER_M, LINE_KINDS, STRUCTURE_KINDS, STRUCTURE_ORDER, TEE_LEVELS, TEE_ORDER } from "../constants";
-import type { AmenityItem, AreaItem, BasketItem, CourseDoc, DropZoneItem, LabelItem, LidarTree, LineItem, LineStyle, MandoItem, MapStyle, MapTheme, P, PageElementId, PageElementStyle, PaperSize, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem } from "../types";
-import { cacheDelete, cacheGet, cacheSet } from "./storage";
+import type { AmenityItem, AreaItem, BasketItem, CourseDoc, DropZoneItem, LabelItem, LineItem, LineStyle, MandoItem, MapStyle, MapTheme, P, PageElementId, PageElementStyle, PaperSize, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem } from "../types";
 import { mapLayoutOf, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE } from "./course";
 import { boundsOf, densify, dist, nearestOnSegment, offsetPath, pathLength, pointAlong, pointInPolygon, polygonArea, rectCorners, rotatePoint, smoothPath, subPath } from "./geom";
 import { courseTotals, holeStats, isOb, isOutOfPlay, playsOf, type HoleStats } from "./holeStats";
-import { forestCanvas, forestCanvasAsync, letGoOf, paintedFrom, paintedLine, paintsAgain, paintsFromPhoto, treesOverOf, type CanopyGrid } from "./forest";
+import { forestCanvas, forestCanvasAsync, paintedFrom, paintedLine, paintsAgain, paintsFromPhoto, treesOverOf, type CanopyGrid } from "./forest";
 import { BASKET_MARKS, RESTRICTED, STRUCTURE_INK, amenitySymbol, basketMark, dropZoneSymbol, gateSymbol, mandoSymbol, structureLegend, structureSymbol, type StructureDraw, type StructureInk } from "./symbols";
 import { isLineKind, structureHeight, structurePath, structureRoof, structureWidth } from "./structures";
 import { addOnRoof, buildingFrame } from "./buildingParts";
@@ -1466,85 +1465,6 @@ const idOf = (o: object | null | undefined) => {
   if (!objectIds.has(o)) objectIds.set(o, nextId++);
   return objectIds.get(o)!;
 };
-// Live paintings kept on this device too (the browser's own store), by a fingerprint of everything
-// they're painted from and of the app's build: the next visit shows the very same picture at once
-// instead of painting it again. A short list; the oldest go.
-declare const __APP_BUILD__: string | undefined;
-const BUILD = typeof __APP_BUILD__ === "string" ? __APP_BUILD__ : "dev";
-const KEPT_INDEX = "poster:index", KEEP_PAINTINGS = 24;
-type KeptPainting = { blob: Blob; over: Blob | null; hidden: string[] };
-/** What's in a big object (the terrain, the photo's tree cover, the survey's trees), not which
- * object it is: the same terrain read again next visit is the same terrain. Worked out once each. */
-const byContent = new WeakMap<object, string>();
-const contentOf = (o: object | null | undefined, feed: (add: (v: number) => void) => void) => {
-  if (!o) return "";
-  let id = byContent.get(o);
-  if (id === undefined) {
-    let a = 0x811c9dc5, b = 0x01000193, count = 0;
-    feed(v => { a = Math.imul(a ^ v, 16777619); b = Math.imul(b ^ v ^ count++, 2246822519); });
-    id = `${count.toString(36)}.${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
-    byContent.set(o, id);
-  }
-  return id;
-};
-const heightsId = (h: Record<string, number>) => contentOf(h, add => { for (const k in h) { for (let i = 0; i < k.length; i++) add(k.charCodeAt(i)); add(Math.round(h[k] * 1000) | 0); } });
-const canopyId = (c: CanopyGrid | null) => contentOf(c, add => { if (!c) return; add(c.cols); add(c.rows); add(Math.round(c.ftPerCell * 1000)); for (let i = 0; i < c.data.length; i++) add(c.data[i]); });
-const surveyId = (t: LidarTree[] | undefined) => contentOf(t, add => { for (const r of t!) for (const v of r) add(Math.round(v * 100) | 0); });
-/** A fingerprint of a long text (two 32-bit hashes and its length). */
-const fingerprint = (text: string) => {
-  let h1 = 0x811c9dc5, h2 = 0x01000193;
-  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); }
-  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}${text.length.toString(36)}`;
-};
-const keptPainting = async (key: string): Promise<KeptPainting | null> => {
-  try {
-    const v = (await cacheGet(key)) as KeptPainting | undefined;
-    return v && v.blob instanceof Blob ? v : null;
-  } catch { return null; }
-};
-// (one at a time: each updates the list of those kept)
-let keeping: Promise<void> = Promise.resolve();
-const keepPainting = (key: string, value: KeptPainting) => {
-  keeping = keeping.then(async () => {
-    try {
-      await cacheSet(key, value);
-      const index = ((await cacheGet(KEPT_INDEX)) as string[] | undefined ?? []).filter(k => k !== key);
-      index.push(key);
-      while (index.length > KEEP_PAINTINGS) await cacheDelete(index.shift()!);
-      await cacheSet(KEPT_INDEX, index);
-    } catch { /* no room, or no store: painted again next time */ }
-  });
-};
-/** Whether the lettering a painting draws (the contours' heights) is in its own font yet: one
- * painted before is drawn again, not kept. */
-const fontsReady = () => { try { return typeof document === "undefined" || !document.fonts || document.fonts.check("600 12px Inter"); } catch { return true; } };
-
-/** Painting ahead: what a live painting waits for between slices (a spare moment), until it's
- * wanted (`now` true). Set while `paintAhead` draws. */
-type Pace = (now: () => boolean) => Promise<number>;
-let paintingAhead: Pace | null = null;
-/**
- * Draws pages so their live paintings are painted ahead, before they're wanted: only in spare
- * moments (`pace`), never stopping a painting that is wanted, and with no quick draft. When the
- * same painting is wanted (drawn live), it goes on at the usual speed.
- */
-export const paintAhead = <T>(pace: Pace, draw: () => T): T => {
-  const was = paintingAhead;
-  paintingAhead = pace;
-  try {
-    return draw();
-  } finally {
-    paintingAhead = was;
-  }
-};
-/** Stops a painting under way that was only painted ahead (the course changed). */
-export const stopPaintingAhead = () => {
-  if (!livePaint?.ahead) return;
-  livePaint.stop.abort();
-  livePaint = null;
-  tellProgress();
-};
-
 /** The painted land's longest side, pixels: full for prints and exports, less for a preview. */
 let paintLimit = 2400;
 /** A live preview: paint in slices between frames, showing the last picture until it's done. */
@@ -1624,7 +1544,7 @@ export const onPainted = (fn: () => void) => {
   return () => { paintedListeners.delete(fn); };
 };
 /** The painting under way for the live preview (one at a time: a newer one stops it). */
-let livePaint: { key: string; stop: AbortController; ahead: boolean; done: number } | null = null;
+let livePaint: { key: string; stop: AbortController } | null = null;
 /** The latest painting for each view of the live preview, standing in while a new one paints. */
 const lastForView = new Map<string, string>();
 /** The latest live painting of all, and the view it was made for (standing in for a new view). */
@@ -1680,12 +1600,7 @@ const forestPicture = (doc: CourseDoc, view: MapView, layers: MapLayers) => {
   const s = doc.style;
   const canopy = paintsFromPhoto(doc) ? layers.canopy ?? null : null;
   const look = [s.forest, s.treeCover, s.treeLook, s.landscape, s.treeMix, s.autumnVivid, s.conifers, s.contours, s.trees, s.fairway, s.rough, s.tallGrass, s.water, s.path, s.nextTee, s.walkWidth, s.hillshade, s.sunAngle, s.sunHeight, s.shadows, s.light, s.contrast, s.colorStrength, s.paint, s.reliefScale, s.reliefLook, s.mapLook, s.lookParts, s.lightMode, s.goldenSun, s.sunFrom, s.pathOrder, doc.site.location, doc.site.bounds];
-  // (and what else the painter reads: the units of the contours' heights, the site, what seeds its
-  // scatter, the terrain's grid)
-  const from = [view, look, layers.stats.map(st => [st.holeId, st.line]), paintedFrom(doc), doc.canvas, doc.id, doc.units, doc.site, doc.seed ?? doc.id ?? doc.name, doc.gridSize];
-  const key = JSON.stringify([paintLimit, printDensity, idOf(canopy), idOf(doc.terrainHeights), idOf(doc.lidar?.trees), from]);
-  // (kept on this device: by what the terrain, tree cover and survey hold, and the app's build)
-  const keptKey = () => `paint:poster:1:${fingerprint(JSON.stringify([BUILD, paintLimit, canopyId(canopy), heightsId(doc.terrainHeights), surveyId(doc.lidar?.trees), from]))}`;
+  const key = JSON.stringify([paintLimit, printDensity, view, look, idOf(canopy), idOf(doc.terrainHeights), layers.stats.map(st => [st.holeId, st.line]), paintedFrom(doc), doc.canvas, doc.id]);
   // (A live preview may show a picture made for print; a print never uses a live one, which is a
   // blob only this page can read)
   const hit = (paintLive && liveCache.get(key)) || forestCache.get(key);
@@ -1735,116 +1650,76 @@ const forestPicture = (doc: CourseDoc, view: MapView, layers: MapLayers) => {
   }
   if (!paintLive) return keep(forestCanvas(doc, view, layers.stats, opts));
   // Live: paint in the background (unless already under way), meanwhile the last picture
-  // (one painted ahead and now wanted: at the usual speed; one painted ahead never stops one wanted)
-  // (a quick draft first, while the sharp picture paints: not when only colors or tone changed,
-  // the last painting, kept, makes the sharp one as quickly; nor when it's small anyway)
-  const draftable = () => !paintsAgain(doc, view, layers.stats, opts) && density * 0.32 * Math.max(view.width, view.height) >= 500;
-  // (one painted ahead and now wanted, not far on: painted again with its draft, the quicker way to
-  // a first picture on a slow device)
-  if (livePaint?.key === key && livePaint.ahead && !paintingAhead && livePaint.done < 0.6 && draftable()) {
-    livePaint.stop.abort();
-    livePaint = null;
-  }
-  if (livePaint?.key === key) { if (!paintingAhead) livePaint.ahead = false; }
-  else if (failedPaint !== key && !(paintingAhead && livePaint && !livePaint.ahead)) {
+  if (livePaint?.key !== key && failedPaint !== key) {
     livePaint?.stop.abort();
-    const ahead = paintingAhead;
-    const job = { key, stop: new AbortController(), ahead: !!ahead, done: 0 };
+    const job = { key, stop: new AbortController() };
     livePaint = job;
     liveProgress = 0;
-    // (painted ahead: only in spare moments, until it's wanted)
-    const pace = ahead ? () => ahead(() => !job.ahead) : undefined;
-    const kept = keptKey();
-    /** The sharp picture in place: kept for the view, the page drawn again. */
-    const place = (blob: Blob, overPng: Blob | null, hidden: Set<string>) => {
-      const url = URL.createObjectURL(blob);
-      if (overPng) keepOver(url, { url: URL.createObjectURL(overPng), hidden });
-      liveCache.set(key, url);
-      if (liveCache.size > 6) {
-        const [oldKey, oldUrl] = liveCache.entries().next().value!;
-        liveCache.delete(oldKey);
-        for (const [v, u] of lastForView) if (u === oldUrl) lastForView.delete(v);
-        if (lastLive?.url === oldUrl) lastLive = null;
-        URL.revokeObjectURL(oldUrl);
-      }
-      lastForView.set(viewKey, url);
-      if (lastForView.size > 8) lastForView.delete(lastForView.keys().next().value!);
-      lastLive = { url, view, doc: doc.id ?? "", limit: paintLimit };
-      if (livePaint === job) livePaint = null;
-      tellProgress();
-      paintedListeners.forEach(fn => fn());
+    queueMicrotask(tellProgress);
+    // First a quick draft (a fifth of the pixels: shown in a moment), then the sharp picture
+    const toBlob = (canvas: HTMLCanvasElement) => new Promise<Blob>((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error("no picture"))), "image/jpeg", 0.9));
+    // (and its treetops over the buildings, as a PNG, the same moment)
+    let overBlob: Promise<Blob | null> = Promise.resolve(null), overHidden = new Set<string>();
+    const withOver = (canvas: HTMLCanvasElement) => {
+      const over = treesOverOf(canvas);
+      overHidden = over?.hidden ?? new Set();
+      overBlob = over ? new Promise<Blob | null>(res => over.picture.toBlob(b => res(b), "image/png")) : Promise.resolve(null);
+      return canvas;
     };
-    const paint = () => {
-      // (the lettering's font: in by now, or the painting isn't kept)
-      const sure = fontsReady();
-      // (told after the page is drawn: this runs while it draws)
-      queueMicrotask(tellProgress);
-      // First a quick draft (a fifth of the pixels: shown in a moment), then the sharp picture
-      const toBlob = (canvas: HTMLCanvasElement) => new Promise<Blob>((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error("no picture"))), "image/jpeg", 0.9));
-      // (and its treetops over the buildings, as a PNG, the same moment)
-      let overBlob: Promise<Blob | null> = Promise.resolve(null), overHidden = new Set<string>();
-      const withOver = (canvas: HTMLCanvasElement) => {
-        const over = treesOverOf(canvas);
-        overHidden = over?.hidden ?? new Set();
-        overBlob = over ? new Promise<Blob | null>(res => over.picture.toBlob(b => res(b), "image/png")) : Promise.resolve(null);
-        return canvas;
-      };
-      const tieOver = async (url: string) => { const hidden = overHidden, b = await overBlob; if (b) keepOver(url, { url: URL.createObjectURL(b), hidden }); };
-      // (none painted ahead: nobody waits for it)
-      const draft = !job.ahead && draftable()
-        ? forestCanvasAsync(doc, view, layers.stats, { ...opts, density: density * 0.32 }, job.stop.signal, f => { if (livePaint === job) { liveProgress = f * 0.3; tellProgress(); } })
-          .then(withOver)
-          .then(toBlob)
-          .then(async blob => {
-            if (livePaint !== job) return;
-            const url = URL.createObjectURL(blob);
-            await tieOver(url);
-            draftUrls.push(url);
-            while (draftUrls.length > 3) URL.revokeObjectURL(draftUrls.shift()!);
-            lastForView.set(viewKey, url);
-            lastLive = { url, view, doc: doc.id ?? "", limit: paintLimit };
-            paintedListeners.forEach(fn => fn());
-          })
-        : Promise.resolve();
-      void draft
-        // (painted ahead: on the page only, in its spare moments; the band workers, once begun, run
-        // flat out on the other cores, someone using the page or not)
-        .then(() => forestCanvasAsync(doc, view, layers.stats, { ...opts, keep: true, parallel: !job.ahead }, job.stop.signal, f => {
-          job.done = f;
-          if (livePaint !== job) return;
-          liveProgress = 0.3 + f * 0.7;
-          tellProgress();
-        }, pace))
-        // (painted ahead and still not wanted: what it was painted from let go, a hundred MB or more;
-        // kept only for a painting the Map step shows, so a color change there is quick)
-        .then(canvas => { if (job.ahead) letGoOf(canvas); return canvas; })
-        // (encoded off the page's thread, unlike toDataURL)
+    const tieOver = async (url: string) => { const hidden = overHidden, b = await overBlob; if (b) keepOver(url, { url: URL.createObjectURL(b), hidden }); };
+    const draftDensity = density * 0.32;
+    // (no draft when only colors or tone changed: the last painting, kept, makes the sharp one as quickly)
+    const draft = !paintsAgain(doc, view, layers.stats, opts) && draftDensity * Math.max(view.width, view.height) >= 500
+      ? forestCanvasAsync(doc, view, layers.stats, { ...opts, density: draftDensity }, job.stop.signal, f => { if (livePaint === job) { liveProgress = f * 0.3; tellProgress(); } })
         .then(withOver)
         .then(toBlob)
         .then(async blob => {
-          const hidden = overHidden, overPng = await overBlob;
-          // (kept on this device for next time; not one painted before its lettering's font came)
-          if (sure) keepPainting(kept, { blob, over: overPng, hidden: [...hidden] });
-          place(blob, overPng, hidden);
-        }, (err: unknown) => {
-          if (livePaint === job) livePaint = null;
-          tellProgress();
-          // (stopped for a newer one: nothing to do; a painting that failed is said, and not tried
-          // again until the course changes)
-          if (job.stop.signal.aborted) return;
-          console.error("The map couldn't be painted:", err);
-          failedPaint = key;
+          if (livePaint !== job) return;
+          const url = URL.createObjectURL(blob);
+          await tieOver(url);
+          draftUrls.push(url);
+          while (draftUrls.length > 3) URL.revokeObjectURL(draftUrls.shift()!);
+          lastForView.set(viewKey, url);
+          lastLive = { url, view, doc: doc.id ?? "", limit: paintLimit };
           paintedListeners.forEach(fn => fn());
-        });
-    };
-    // (and one kept on this device from before, looked for meanwhile: shown as soon as it's read,
-    // the painting stopped; the store can be slow to answer while a course opens)
-    paint();
-    void keptPainting(kept).then(found => {
-      if (!found || livePaint !== job) return;
-      job.stop.abort();
-      place(found.blob, found.over, new Set(found.hidden));
-    });
+        })
+      : Promise.resolve();
+    void draft
+      .then(() => forestCanvasAsync(doc, view, layers.stats, { ...opts, keep: true }, job.stop.signal, f => {
+        if (livePaint !== job) return;
+        liveProgress = 0.3 + f * 0.7;
+        tellProgress();
+      }))
+      // (encoded off the page's thread, unlike toDataURL)
+      .then(withOver)
+      .then(toBlob)
+      .then(async blob => {
+        const url = URL.createObjectURL(blob);
+        await tieOver(url);
+        liveCache.set(key, url);
+        if (liveCache.size > 6) {
+          const [oldKey, oldUrl] = liveCache.entries().next().value!;
+          liveCache.delete(oldKey);
+          for (const [v, u] of lastForView) if (u === oldUrl) lastForView.delete(v);
+          if (lastLive?.url === oldUrl) lastLive = null;
+          URL.revokeObjectURL(oldUrl);
+        }
+        lastForView.set(viewKey, url);
+        if (lastForView.size > 8) lastForView.delete(lastForView.keys().next().value!);
+        lastLive = { url, view, doc: doc.id ?? "", limit: paintLimit };
+        if (livePaint === job) livePaint = null;
+        tellProgress();
+        paintedListeners.forEach(fn => fn());
+      }, (err: unknown) => {
+        if (livePaint === job) livePaint = null;
+        tellProgress();
+        // (stopped for a newer one: nothing to do; a painting that failed is said, and not tried
+        // again until the course changes)
+        if (job.stop.signal.aborted) return;
+        console.error("The map couldn't be painted:", err);
+        failedPaint = key;
+        paintedListeners.forEach(fn => fn());
+      });
   }
   const same = lastForView.get(viewKey);
   if (same) return { url: same, view };

@@ -352,8 +352,7 @@ const paintBands = (doc: CourseDoc, view: ForestView, stats: HoleStats[], opts: 
     sentTerrain.set(w, terrainId);
     w.postMessage({ id, doc: plain, terrainId, terrain, view, stats, opts: { ...opts, keep: false, parallel: false, rows }, standing });
   }))).then(bands => (bands.every(Boolean) ? (bands as Band[]) : null)).catch(() => null);
-  // (and the workers' handlers let go: each held its finished band, tens of MB, until the next job)
-  void job.finally(() => { if (jobNo === id) { poolBusy = false; letGo = []; for (const w of workers) { w.onmessage = null; w.onerror = null; } } });
+  void job.finally(() => { if (jobNo === id) { poolBusy = false; letGo = []; } });
   return job;
 };
 let kept: { key: string; canopy: unknown; terrain: unknown; rerun: (s: MapStyle) => Steps } | null = null;
@@ -1792,9 +1791,6 @@ function* forestSteps(doc: CourseDoc, view: ForestView, stats: HoleStats[], opts
       const fy = Math.max(0, Math.min(mh - 1.001, (y + 0.5) / cell - 0.5)), y0 = fy | 0, wy = fy - y0;
       const tr = (y & 511) << 9, tu = ((y - 1) & 511) << 9, td = ((y + 1) & 511) << 9;
       for (let x = 0, i = y * W; x < W; x++, i++) {
-        // (and a moment for the page every 128 pixels: a row across rock, cracked and strewn with
-        // stones, takes far longer than one of grass)
-        if ((x & 127) === 127) yield;
         const o4 = i * 4;
         if (reuse && !(bits[i] & redo)) { put(o4, i * 3); continue; }
         px = 0;
@@ -2362,18 +2358,8 @@ function* forestSteps(doc: CourseDoc, view: ForestView, stats: HoleStats[], opts
   // (kept: a new style made from it takes the last one's pixels in hand, given back when it's done,
   // so one stopped part way leaves none to be taken up wrong)
   if (opts.keep) kept = { key: keptKey(doc, view, stats, opts), canopy: opts.canopy, terrain: doc.terrainHeights, rerun: function* (s2) { const prev = last; last = null; return yield* finish(s2, prev); } };
-  madeFrom.set(first, { maskKey, kept: opts.keep ? kept : null });
   return first;
 }
-/** What each painting left kept (its masks, and what a new look is painted from). */
-const madeFrom = new WeakMap<HTMLCanvasElement, { maskKey: string; kept: unknown }>();
-/** Lets go of what a painting left kept, when it won't be painted again soon (one painted ahead). */
-export const letGoOf = (canvas: HTMLCanvasElement) => {
-  const m = madeFrom.get(canvas);
-  if (!m) return;
-  maskStores.delete(m.maskKey);
-  if (m.kept && kept === m.kept) kept = null;
-};
 
 type Relief = NonNullable<ReturnType<typeof reliefGridSteps> extends Generator<unknown, infer R, unknown> ? R : never>;
 

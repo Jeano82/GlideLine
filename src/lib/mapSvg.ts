@@ -1624,7 +1624,7 @@ export const onPainted = (fn: () => void) => {
   return () => { paintedListeners.delete(fn); };
 };
 /** The painting under way for the live preview (one at a time: a newer one stops it). */
-let livePaint: { key: string; stop: AbortController; ahead: boolean } | null = null;
+let livePaint: { key: string; stop: AbortController; ahead: boolean; done: number } | null = null;
 /** The latest painting for each view of the live preview, standing in while a new one paints. */
 const lastForView = new Map<string, string>();
 /** The latest live painting of all, and the view it was made for (standing in for a new view). */
@@ -1736,11 +1736,20 @@ const forestPicture = (doc: CourseDoc, view: MapView, layers: MapLayers) => {
   if (!paintLive) return keep(forestCanvas(doc, view, layers.stats, opts));
   // Live: paint in the background (unless already under way), meanwhile the last picture
   // (one painted ahead and now wanted: at the usual speed; one painted ahead never stops one wanted)
+  // (a quick draft first, while the sharp picture paints: not when only colors or tone changed,
+  // the last painting, kept, makes the sharp one as quickly; nor when it's small anyway)
+  const draftable = () => !paintsAgain(doc, view, layers.stats, opts) && density * 0.32 * Math.max(view.width, view.height) >= 500;
+  // (one painted ahead and now wanted, not far on: painted again with its draft, the quicker way to
+  // a first picture on a slow device)
+  if (livePaint?.key === key && livePaint.ahead && !paintingAhead && livePaint.done < 0.6 && draftable()) {
+    livePaint.stop.abort();
+    livePaint = null;
+  }
   if (livePaint?.key === key) { if (!paintingAhead) livePaint.ahead = false; }
   else if (failedPaint !== key && !(paintingAhead && livePaint && !livePaint.ahead)) {
     livePaint?.stop.abort();
     const ahead = paintingAhead;
-    const job = { key, stop: new AbortController(), ahead: !!ahead };
+    const job = { key, stop: new AbortController(), ahead: !!ahead, done: 0 };
     livePaint = job;
     liveProgress = 0;
     // (painted ahead: only in spare moments, until it's wanted)
@@ -1781,11 +1790,9 @@ const forestPicture = (doc: CourseDoc, view: MapView, layers: MapLayers) => {
         return canvas;
       };
       const tieOver = async (url: string) => { const hidden = overHidden, b = await overBlob; if (b) keepOver(url, { url: URL.createObjectURL(b), hidden }); };
-      const draftDensity = density * 0.32;
-      // (no draft when only colors or tone changed: the last painting, kept, makes the sharp one as quickly)
       // (none painted ahead: nobody waits for it)
-      const draft = !job.ahead && !paintsAgain(doc, view, layers.stats, opts) && draftDensity * Math.max(view.width, view.height) >= 500
-        ? forestCanvasAsync(doc, view, layers.stats, { ...opts, density: draftDensity }, job.stop.signal, f => { if (livePaint === job) { liveProgress = f * 0.3; tellProgress(); } })
+      const draft = !job.ahead && draftable()
+        ? forestCanvasAsync(doc, view, layers.stats, { ...opts, density: density * 0.32 }, job.stop.signal, f => { if (livePaint === job) { liveProgress = f * 0.3; tellProgress(); } })
           .then(withOver)
           .then(toBlob)
           .then(async blob => {
@@ -1801,6 +1808,7 @@ const forestPicture = (doc: CourseDoc, view: MapView, layers: MapLayers) => {
         : Promise.resolve();
       void draft
         .then(() => forestCanvasAsync(doc, view, layers.stats, { ...opts, keep: true }, job.stop.signal, f => {
+          job.done = f;
           if (livePaint !== job) return;
           liveProgress = 0.3 + f * 0.7;
           tellProgress();

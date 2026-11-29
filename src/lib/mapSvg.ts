@@ -1807,7 +1807,9 @@ const forestPicture = (doc: CourseDoc, view: MapView, layers: MapLayers) => {
           })
         : Promise.resolve();
       void draft
-        .then(() => forestCanvasAsync(doc, view, layers.stats, { ...opts, keep: true }, job.stop.signal, f => {
+        // (painted ahead: on the page only, in its spare moments; the band workers, once begun, run
+        // flat out on the other cores, someone using the page or not)
+        .then(() => forestCanvasAsync(doc, view, layers.stats, { ...opts, keep: true, parallel: !job.ahead }, job.stop.signal, f => {
           job.done = f;
           if (livePaint !== job) return;
           liveProgress = 0.3 + f * 0.7;

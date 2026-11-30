@@ -16,6 +16,29 @@ export const heightAt = (heights: Record<string, number>, gridSize: number, x: n
   return top * (1 - ty) + bottom * ty;
 };
 
+/** `heightAt` for many points of one ground in a row (a picture's every pixel): the grid's corners
+ * read into an array first, the same heights and the same sums, without four keys made for each
+ * point. For one job's loop only, not kept: the Ground tool changes heights in place. */
+export const heightSampler = (heights: Record<string, number>, gridSize: number, width: number, height: number) => {
+  const grid = gridSize || 20;
+  const cols = Math.floor(width / grid) + 2, rows = Math.floor(height / grid) + 2;
+  if (!(cols > 0 && rows > 0) || cols * rows > 4_000_000) return (x: number, y: number) => heightAt(heights, gridSize, x, y);
+  const g = new Float64Array(cols * rows);
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) g[j * cols + i] = heights[`${i * grid},${j * grid}`] || 0;
+  const at = (gx: number, gy: number) => (gx >= 0 && gy >= 0 && gx < cols && gy < rows ? g[gy * cols + gx] : heights[`${gx * grid},${gy * grid}`] || 0);
+  return (x: number, y: number) => {
+    const fx = x / grid;
+    const fy = y / grid;
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const tx = fx - ix;
+    const ty = fy - iy;
+    const top = at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx;
+    const bottom = at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx;
+    return top * (1 - ty) + bottom * ty;
+  };
+};
+
 /** Heights along a line (`samples` + 1 evenly spaced points), with the distance of each from the start. */
 export const profileAlong = (heights: Record<string, number>, gridSize: number, pts: P[], samples = 64) => {
   const lens: number[] = [0];

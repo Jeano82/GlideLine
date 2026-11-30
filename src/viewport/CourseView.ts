@@ -35,7 +35,7 @@ import { autoFlight, flightClock, flyoverOf, insertKey, keyFlight, keyTimes, key
 import { VIDEO_HOLD, titleStrength } from "../lib/video";
 import { drawOverlay, holeTitle, overlayShow, type HoleTitle } from "./flyTitle";
 import { Forest, forestDetail, type TreeSpot, TREES_SEEN, TREES_SHADOW, woodsCrownWidth } from "../three/treeKit";
-import { leafThin, treeLodZoom } from "../three/ezShapes";
+import { growingLater, growTree, holdGrown, leafThin, NOT_GROWN, treeLodZoom, type ToGrow } from "../three/ezShapes";
 import { BRUSH } from "../lib/brushSpots";
 import { brushOnly } from "../lib/brushSpots";
 import { applyEdit, brushStroke, kindOf, levelOf, type BrushKind as PaintKind } from "../lib/areaBrush";
@@ -61,6 +61,7 @@ import { grassMaps, grassTerrain } from "./grassMaps";
 import type { FlightFrames, FlyoverVideo, FrameInfo, RecordOptions } from "./flyoverVideo";
 import type { LocationMark, P, ViewCallbacks, ViewDoc, ViewInfo, ViewTool } from "./types";
 import { toast } from "../state/toast";
+import { setPointerDragging } from "../state/course";
 import { turnable } from "../lib/turn";
 import { timed } from "../lib/perfLog";
 
@@ -265,7 +266,10 @@ export class CourseView {
   private fx = new THREE.Group();
   private labelsLayer: HTMLDivElement;
   private handlesLayer: HTMLDivElement;
-  private objects = new Map<string, { obj: THREE.Object3D; sig: string }>();
+  private objects = new Map<string, { obj: THREE.Object3D; sig: string; item?: CourseItem }>();
+  /** What the things' looks and places were last made from besides themselves (the course's style,
+   * holes and layouts, the ground): while it's the same, a thing that hasn't changed is left be. */
+  private itemsFrom: { style: unknown; holes: unknown; layouts: unknown; hv: number } | null = null;
   private shapes = new Map<string, { obj: THREE.Object3D; sig: string }>();
   private overlays = new Map<string, Overlay>();
   private handles: Handle[] = [];
@@ -368,9 +372,14 @@ export class CourseView {
    * while the view is still, so opening a course or changing it never holds the page for the whole
    * lot at once (on a phone that was half a minute); what was there stays until its new one's in. */
   private slowQueue = new Map<string, { sig: string; make: () => THREE.Object3D | null; group: THREE.Group }>();
+  /** Tree models a course just opened needs grown (a first visit's: see three/ezShapes'
+   * growingLater), a few each frame while the view is still; its trees are made once all are. */
+  private toGrow: ToGrow = new Map();
   /** Something new made, not yet drawn once with every level of detail showing (see warmUp). */
   private needWarm = true;
-  private warmed = new WeakSet<THREE.Object3D>();
+  /** What's been drawn once, with the material it had then (a material swapped since: new again). */
+  private warmed = new WeakMap<THREE.Object3D, THREE.Material | THREE.Material[]>();
+  private isWarm(o: THREE.Object3D) { return this.warmed.get(o) === (o as THREE.Mesh).material; }
   private detailReady: Promise<unknown> = Promise.resolve();
   private fly: { pts: THREE.Vector3[]; look: THREE.Vector3[]; fov: number[]; t: number; dur: number; play: number; at: (t: number) => number; done?: () => void; title?: HoleTitle; paused?: boolean; hold?: boolean } | null = null;
   /** A hole whose line is being plotted by hand, and its turns so far (from the tee). */
@@ -682,7 +691,7 @@ export class CourseView {
       this.heightsRef = doc.heights;
       this.heightsVersion++;
     }
-    const groundChanged = this.ground.update(doc);
+    this.ground.update(doc);
     const made = performance.now();
     this.syncItems();
     this.syncShapes();
@@ -695,8 +704,12 @@ export class CourseView {
     this.updateLimits();
     this.placeSun();
     // (while a point or a shape is dragged, the shadows stay as they were until it's let go: every
-    // tree and bush drawn again into them at each step makes a big wood crawl)
-    if (groundChanged || !prev || prev.sun !== doc.sun) this.shadowsDirty = true;
+    // tree and bush drawn again into them at each step makes a big wood crawl. The ground's paint
+    // changed (a tee moved repaints the fairway under it) leaves its shadows as they are)
+    // (the sun by its settings: it comes as a new object with every change to the course)
+    const a = prev?.sun, b = doc.sun;
+    const sunMoved = a !== b && (!a || !b || a.azimuth !== b.azimuth || a.altitude !== b.altitude || a.shadows !== b.shadows || a.light !== b.light);
+    if (this.ground.shaped || !prev || sunMoved) this.shadowsDirty = true;
     else if (prev.course.items !== doc.course.items) { if (this.dragging) this.shadowsAfterDrag = true; else this.shadowsDirty = true; }
     if (!this.fitted && this.size.width > 1) {
       this.fitted = true;
@@ -1399,6 +1412,8 @@ export class CourseView {
 
   dispose() {
     this.disposed = true;
+    this.growDone();
+    this.warmTarget?.dispose();
     this.offParts();
     cancelAnimationFrame(this.raf);
     clearTimeout(this.grassTimer);
@@ -1757,7 +1772,7 @@ export class CourseView {
       await new Promise(r => setTimeout(r, 150));
       while (this.paintedPending && left()) await pause();
       // (and the woods and the rest still being made)
-      while (this.slowQueue.size && left()) await pause();
+      while ((this.slowQueue.size || this.toGrow.size) && left()) await pause();
       if (this.flyWait === wait) this.cb.onFlyWait("detail");
       await this.detailReady;
       if (this.flyWait === wait) this.cb.onFlyWait("textures");
@@ -2464,16 +2479,21 @@ export class CourseView {
     const dt = this.clock.getDelta();
     // (no graphics: every draw would fail, also in the moment before the browser says they're
     // gone. Given back: the shadows, the sky's light and the ponds' mirrors, drawn only on the
-    // graphics card, are made again)
+    // graphics card, are made again, and the shaders warmed up again)
     if (this.lostAt || this.renderer.getContext().isContextLost()) return;
     if (this.restored) {
       this.restored = false;
+      this.warmed = new WeakMap();
+      this.compiled = new WeakSet();
+      this.needWarm = true;
       if (this.skyEnv) { this.skyEnvKey = ""; this.updateSkyEnv(this.sunDir.clone()); }
       this.pondsAgain();
       this.invalidate(true);
     }
-    if (this.slowQueue.size && (this.flyWait || this.stillFor() > 150)) this.drainSlow();
-    else if (this.needWarm && !this.slowQueue.size && !this.capturing && this.stillFor() > 300) { this.needWarm = false; this.warmUp(); }
+    if (this.toGrow.size && (this.flyWait || this.stillFor() > 150)) this.growStep();
+    else if (this.slowQueue.size && (this.flyWait || this.stillFor() > 150)) this.drainSlow();
+    // (not in the middle of a drag: the whole scene readied for each step of it costs more than the step)
+    else if (this.needWarm && !this.slowQueue.size && !this.capturing && !this.dragging && this.stillFor() > 300) { this.needWarm = false; this.warmUp(); }
     else if ((this.pondsDirty || this.picturing) && !this.slowQueue.size && !this.needWarm && !this.warming && !this.capturing && !this.fly && this.stillFor() > 600) this.pictureStep();
     this.gliding = this.controls.update(dt);
     if (this.gliding) this.dirty = true;
@@ -2526,6 +2546,8 @@ export class CourseView {
       return;
     }
     this.dirty = false;
+    // (the frame drawn next is this one: no other asked for after it)
+    if (this.warmPending) { this.warmPending = false; this.warmDraw(); this.dirty = false; }
     const now = performance.now();
     // Frame after frame (something moving, a picture on every tick): how long each took, to keep
     // the frame rate up. Only ticks that drew one after the other count, so the pauses between
@@ -3539,36 +3561,60 @@ export class CourseView {
   }
 
   private syncItems() {
+    const had = this.shadowsDirty;
     timed("3D things made again", () => this.syncItemsAll());
+    this.shadowsLater(had);
+  }
+  /** While something is dragged, what was made again for it throws its shadow once it's let go (as a
+   * thing moved does): the sun's shadows drawn again at every step of a drag cost more than the
+   * step itself. `had`: whether they were to be drawn again anyway. */
+  private shadowsLater(had: boolean) {
+    if (this.dragging && !had && this.shadowsDirty) { this.shadowsDirty = false; this.shadowsAfterDrag = true; }
   }
   private syncItemsAll() {
     const doc = this.doc!;
-    // (the placed trees' batch made again from what they are now, next time it's drawn)
-    this.placedBatchDirty = true;
+    // (a thing that is just as it was, on the same ground in the same style, is left as it is: a
+    // tee dragged doesn't make the course's thousand trees work out their looks and places again.
+    // Tees and baskets always are: a tee turns to its hole's line, and both carry the hole's number.)
+    const from = { style: doc.course.style, holes: doc.course.holes, layouts: doc.course.layouts, hv: this.heightsVersion }, was = this.itemsFrom;
+    const same = !!was && was.style === from.style && was.holes === from.holes && was.layouts === from.layouts && was.hv === from.hv;
+    this.itemsFrom = from;
+    // (the placed trees' batch made again from what they are now, next time it's drawn, if a tree changed)
+    if (!same) this.placedBatchDirty = true;
     const seen = new Set<string>();
+    // (a course just opened: its trees whose models aren't grown yet wait for them, see growStep, as
+    // they do on any change while those still grow; a tree changed or added meanwhile is made at once)
+    const opening = this.objects.size === 0;
     for (const item of doc.course.items) {
       if (item.type === "label" || item.type === "area" || item.type === "line") continue;
       seen.add(item.id);
-      const sig = this.signature(item);
       let entry = this.objects.get(item.id);
+      if (same && entry && entry.item === item && item.type !== "tee" && item.type !== "basket") continue;
+      if (item.type === "tree") this.placedBatchDirty = true;
+      const sig = this.signature(item);
+      let before: number[] | null = null;
       if (!entry || entry.sig !== sig) {
         if (entry) {
           this.itemsGroup.remove(entry.obj);
           disposeObjectDeep(entry.obj);
         }
-        const obj = this.buildObject(item);
-        if (!obj) continue;
+        const later = item.type === "tree" && (opening || (!entry && this.toGrow.size > 0 && this.treesWaiting.has(item.id)));
+        const obj = later ? this.buildTreeLater(item) : this.buildObject(item);
+        if (!obj) { if (entry) this.objects.delete(item.id); continue; }
         this.tagObject(obj, item.id);
         entry = { obj, sig };
         this.objects.set(item.id, entry);
         this.itemsGroup.add(obj);
         this.shadowsDirty = true;
-      }
+      } else before = entry.obj.matrix.elements.slice();
+      entry.item = item;
       this.place(entry.obj, item);
       // (an item stays where it's placed: its matrices worked out here, not again every frame for
       // the thousands of parts the trees, tees and baskets are made of)
       entry.obj.userData.placed = true;
       entry.obj.updateMatrixWorld(true);
+      // (moved or turned, as a tee is when its hole bends: its shadow follows)
+      if (before && entry.obj.matrix.elements.some((v, k) => v !== before![k])) this.shadowsDirty = true;
     }
     for (const [id, entry] of this.objects) {
       if (seen.has(id)) continue;
@@ -3576,7 +3622,42 @@ export class CourseView {
       disposeObjectDeep(entry.obj);
       this.objects.delete(id);
       this.shadowsDirty = true;
+      this.placedBatchDirty = true;
     }
+    // (only a few to grow: grown now and the trees made, as for any change)
+    if (opening && this.toGrow.size && this.toGrow.size <= 8) { this.growStep(Infinity, false); this.syncItemsAll(); this.growDone(); }
+  }
+  /** The trees waiting for their models (made once all are grown). */
+  private treesWaiting = new Set<string>();
+  /** A tree made, or null (noted in toGrow, and the tree in treesWaiting) when its model isn't grown yet. */
+  private buildTreeLater(item: CourseItem) {
+    try { return growingLater(this.toGrow, () => this.buildObject(item)); } catch (e) {
+      if (e !== NOT_GROWN) throw e;
+      this.treesWaiting.add(item.id);
+      // (the models grown meanwhile all kept till their trees are made)
+      holdGrown(true);
+      return null;
+    }
+  }
+  private growDone() {
+    this.treesWaiting.clear();
+    holdGrown(false);
+  }
+  /** Grows the tree models waiting until `budget` ms have gone (one at least); all grown, the trees
+   * waiting for them are made (`thenMake`). */
+  private growStep(budget = 8, thenMake = true) {
+    const t0 = performance.now();
+    for (const [key, g] of this.toGrow) {
+      this.toGrow.delete(key);
+      growTree(g.shape, g.spec);
+      if (performance.now() - t0 > budget) break;
+    }
+    if (this.toGrow.size || !thenMake || !this.doc) return;
+    this.syncItems();
+    this.growDone();
+    this.settling();
+    this.needWarm = true;
+    this.dirty = true;
   }
 
   // ------------------------------------------------------------------ scene sync: drawn shapes
@@ -3589,7 +3670,9 @@ export class CourseView {
   /** Ground shapes' geometry kept while their look changes (see three/drape's DrapeCache). */
   private draped = new DrapeCache();
   private syncShapes() {
+    const had = this.shadowsDirty;
     timed("3D shapes made again", () => this.syncShapesAll());
+    this.shadowsLater(had);
     // (the kept geometries no shape uses any more: freed)
     const used = new Set<THREE.BufferGeometry>();
     for (const { obj } of this.shapes.values()) obj.traverse(o => { const g = (o as THREE.Mesh).geometry; if (g?.userData.shared) used.add(g); });
@@ -4531,11 +4614,18 @@ export class CourseView {
     if (this.warming) return;
     this.warming = true;
     this.settling();
-    const done = () => { this.warming = false; if (!this.disposed) this.warmDraw(); };
+    // (the drawing done in the frame loop, just before a frame: see warmDraw)
+    const done = () => { this.warming = false; if (!this.disposed) { this.warmPending = true; this.dirty = true; } };
     // (three's own compileAsync trips over a material let go while it waits, as when the course is
     // made again meanwhile: the same wait here, the ones let go passed over)
+    // (only what's new: every thing in the scene asked again for its shader was a fifth of a second
+    // each time, on every change that made something; the scene's lights and sky as they are)
+    const fresh: THREE.Object3D[] = [];
+    this.scene.traverse(o => { if (((o as THREE.Mesh).isMesh || (o as THREE.Line).isLine || (o as THREE.Points).isPoints) && !this.isWarm(o) && !this.compiled.has(o)) fresh.push(o); });
+    for (const o of fresh) if (!(o as THREE.Mesh).isMesh) this.compiled.add(o);
+    const only = { traverse: (fn: (o: THREE.Object3D) => void) => fresh.forEach(fn), traverseVisible: () => {} } as unknown as THREE.Object3D;
     let waiting: Set<THREE.Material>;
-    try { waiting = this.renderer.compile(this.scene, this.camera) as Set<THREE.Material>; } catch { done(); return; }
+    try { waiting = this.renderer.compile(only, this.camera, this.scene) as Set<THREE.Material>; } catch { done(); return; }
     const parallel = this.renderer.extensions.has("KHR_parallel_shader_compile");
     const check = () => {
       if (this.disposed) { this.warming = false; return; }
@@ -4550,16 +4640,35 @@ export class CourseView {
     else window.setTimeout(check, 10);
   }
   private warming = false;
+  /** Shaders made for what's new: its drawing waits for the next frame (warmDraw). */
+  private warmPending = false;
+  private warmTarget: THREE.WebGLRenderTarget | null = null;
+  /** Lines and points whose shaders are made (meshes: `warmed`). */
+  private compiled = new WeakSet<THREE.Object3D>();
   private warmDraw() {
     const meshes: THREE.Mesh[] = [];
-    this.scene.traverse(o => { if ((o as THREE.Mesh).isMesh && !this.warmed.has(o)) meshes.push(o as THREE.Mesh); });
+    this.scene.traverse(o => { if ((o as THREE.Mesh).isMesh && !this.isWarm(o)) meshes.push(o as THREE.Mesh); });
     if (!meshes.length) return;
     const was = meshes.map(m => ({ m, visible: m.visible, count: (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count : -1 }));
     for (const { m } of was) { m.visible = true; if ((m as THREE.InstancedMesh).isInstancedMesh && (m as THREE.InstancedMesh).count === 0) (m as THREE.InstancedMesh).count = 1; }
-    const target = new THREE.WebGLRenderTarget(4, 4);
+    // (drawn into a tiny picture of their own, marked as three marks a headset's view: its shaders the
+    // screen's, the same tone and colors; unmarked, each needed a second shader never used on screen.
+    // Drawn on the screen itself instead, scissored, the software renderer set up every triangle at
+    // full size: a third slower)
+    const target = (this.warmTarget ??= (() => {
+      const t = new THREE.WebGLRenderTarget(4, 4);
+      t.texture.colorSpace = this.renderer.outputColorSpace;
+      (t as THREE.WebGLRenderTarget & { isXRRenderTarget: boolean }).isXRRenderTarget = true;
+      return t;
+    })());
     // (only the new ones drawn: on a layer of their own for the moment, the camera seeing only it)
     const WARM = 31, mask = this.camera.layers.mask;
     for (const { m } of was) m.layers.enable(WARM);
+    // (and the lights, as the screen has them: without them each shader made was an unlit one of its
+    // own, never used on screen)
+    const lights: THREE.Object3D[] = [];
+    this.scene.traverse(o => { if ((o as THREE.Light).isLight && !o.layers.isEnabled(WARM)) lights.push(o); });
+    for (const l of lights) l.layers.enable(WARM);
     try {
       timed("3D warmed up", () => {
         this.camera.layers.set(WARM);
@@ -4568,9 +4677,9 @@ export class CourseView {
       });
     } finally {
       this.camera.layers.mask = mask;
+      for (const l of lights) l.layers.disable(WARM);
       this.renderer.setRenderTarget(null);
-      target.dispose();
-      for (const w of was) { w.m.layers.disable(WARM); w.m.visible = w.visible; if (w.count >= 0) (w.m as THREE.InstancedMesh).count = w.count; this.warmed.add(w.m); }
+      for (const w of was) { w.m.layers.disable(WARM); w.m.visible = w.visible; if (w.count >= 0) (w.m as THREE.InstancedMesh).count = w.count; this.warmed.set(w.m, w.m.material); }
       this.dirty = true;
     }
   }
@@ -4672,11 +4781,12 @@ export class CourseView {
 
   /** Every slow piece made now (a flight, a picture: all of it in). */
   finishBuilding() {
+    if (this.toGrow.size) this.growStep(Infinity);
     if (this.slowQueue.size) { this.drainSlow(Infinity); this.invalidate(); }
   }
   /** Whether slow pieces are still waiting to be made (for tests). */
   building() {
-    return this.slowQueue.size > 0;
+    return this.slowQueue.size > 0 || this.toGrow.size > 0;
   }
 
   // ------------------------------------------------------------------ selection and hover
@@ -6697,6 +6807,8 @@ export class CourseView {
   private setDragging(on: boolean) {
     if (this.dragging === on) return;
     this.dragging = on;
+    // (the checks hold to the course as it was till it's let go: state/course useCheckedDoc)
+    setPointerDragging(on);
     if (!on) this.openingDragging = false;
     this.syncSeeThrough();
     // (underbrush out of sight while dragging, where the device needs it: a big wood's thousands

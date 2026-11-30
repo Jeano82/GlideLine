@@ -664,7 +664,7 @@ export interface HolePageSettings {
   teeFade?: number;
   /** false: no tee pads drawn at all, the played one's too (its number and line stay). */
   teePads?: boolean;
-  /** Only these tee colors' pads drawn (unset or empty: as the rest says). */
+  /** Choose tees: the alternate tees drawn besides the layout's own (by color; unset or empty: as the rest says). */
   teeColors?: TeeLevel[];
   /** With pads left out: the lengths still list every tee (the course map: every layout's numbers). */
   allLengths?: boolean;
@@ -689,7 +689,7 @@ export interface SignSettings {
   teeFade?: number;
   /** false: no tee pads drawn at all (unset: drawn). */
   teePads?: boolean;
-  /** Only these tee colors' pads drawn (unset or empty: as the rest says). */
+  /** Choose tees: the alternate tees drawn besides the layout's own (by color; unset or empty: as the rest says). */
   teeColors?: TeeLevel[];
   /** With pads left out: the lengths still list every tee (the course map: every layout's numbers). */
   allLengths?: boolean;
@@ -899,7 +899,7 @@ export interface MapStyle {
   otherTeeFade?: number;
   /** false: no tee pads drawn at all, the played one's too (unset: drawn). */
   teePads?: boolean;
-  /** Only these tee colors' pads drawn (unset or empty: as the rest says). */
+  /** Choose tees: the alternate tees drawn besides the layout's own (by color; unset or empty: as the rest says). */
   teeColors?: TeeLevel[];
   /** With pads left out: the lengths still list every tee (the course map: every layout's numbers). */
   allLengths?: boolean;

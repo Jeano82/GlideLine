@@ -24,7 +24,7 @@ import { recordVideo, useVideoSettings } from "../state/video";
 import { IN_3D, useExportPick, type DataFormat, type ExportThing, type LayoutPicks, type MapFormat, type SheetFormat } from "../state/exportPick";
 import { toast } from "../state/toast";
 import type { CourseDoc, Layout, PaperSize } from "../types";
-import { TeePadsControl, teeShowOf, teeShowOptions, type TeeSettings } from "./OtherTees";
+import { TeePadsControl, ownLevelOf, teeShowOf, teeShowOptions, type TeeSettings } from "./OtherTees";
 import { getView } from "../state/view";
 import { pickLayout, select } from "../state/actions";
 import { TEE_LEVELS } from "../constants";
@@ -162,7 +162,7 @@ function LayoutsPick({ picked, onPick, label, testid, forMap }: { picked: Layout
 
 /** Which tee pads what's made draws: the same setting as the Map step's (the course's own, for every
  * hole), so the preview shows what's made. `own`: the one layout picked, else none (each layout's tee). */
-function teeChoices(kind: "map" | "sign" | "page", doc: CourseDoc, own: string | null): Choice[] {
+function teeChoices(kind: "map" | "sign" | "page", doc: CourseDoc, own: Layout | null): Choice[] {
   const s = doc.style;
   const src = kind === "map" ? s : kind === "sign" ? s.sign : s.holePage;
   const t: TeeSettings = { otherTees: src?.otherTees, teePads: src?.teePads, teeColors: src?.teeColors?.length ? src.teeColors : undefined, allLengths: src?.allLengths };
@@ -170,8 +170,8 @@ function teeChoices(kind: "map" | "sign" | "page", doc: CourseDoc, own: string |
     if (kind === "map") setStyle(p);
     else changeDoc(d => ({ style: { ...d.style, [kind === "sign" ? "sign" : "holePage"]: { ...(kind === "sign" ? d.style.sign : d.style.holePage), ...p } } }));
   };
-  const label = teeShowOptions(doc, own, kind === "map").find(o => o.value === teeShowOf(t))?.label ?? "All tees";
-  return [{ id: "pads", name: "Tees", value: label, control: <TeePadsControl t={t} own={own} many={kind === "map"} onSet={set} lengths={kind === "map" ? "Lengths for every layout" : "Lengths for every tee"} testid={`${kind}-export`} /> }];
+  const label = teeShowOptions(doc, own?.name ?? null, kind === "map").find(o => o.value === teeShowOf(t))?.label ?? "All tees";
+  return [{ id: "pads", name: "Tees", value: label, control: <TeePadsControl t={t} own={own?.name ?? null} ownLevel={ownLevelOf(doc, own?.tee)} many={kind === "map"} onSet={set} lengths={kind === "map" ? "Lengths for every layout" : "Lengths for every tee"} testid={`${kind}-export`} /> }];
 }
 
 /** The parts and what they cost, and the prices to change. */
@@ -256,7 +256,7 @@ function useThings(): Thing[] {
   const mapFmt: MapFormat = mapFormats.some(o => o.value === pick.mapFormat) ? pick.mapFormat : "pdf";
   const layoutChoice = (key: "signLayouts" | "pageLayouts" | "mapLayouts" | "cardLayouts", ls: Layout[], label: string, testid: string): Choice[] =>
     multi ? [{ id: "layout", name: "Layout", value: namesOf(pick[key], ls), control: <LayoutsPick forMap={key === "mapLayouts"} label={label} testid={testid} picked={pick[key]} onPick={v => pick.set({ [key]: v })} /> }] : [];
-  const tees = (kind: "map" | "sign" | "page", ls: Layout[]) => (anyTees ? teeChoices(kind, doc, ls.length === 1 ? ls[0].name : null) : []);
+  const tees = (kind: "map" | "sign" | "page", ls: Layout[]) => (anyTees ? teeChoices(kind, doc, ls.length === 1 ? ls[0] : null) : []);
   const videoHoles = one(pick.videoHoles) ? [pick.videoHoles] : complete.map(h => h.id);
   const holesShown = (h: { id: string } | null) => (h ? `Hole ${holeLabel(doc, h.id)}` : `All ${n}`);
   // (a sheet's formats: every hole in a PDF or a ZIP of pictures; one hole's page as a picture or drawing too)

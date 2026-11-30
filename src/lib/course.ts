@@ -572,7 +572,7 @@ export const lengthsFrom = (doc: CourseDoc) => fullOf.get(doc) ?? doc;
 /** Whether a printout's lengths list tees it leaves out. */
 export const listsEveryTee = (doc: CourseDoc) => fullOf.has(doc);
 /** The course as a printout draws it: the tees `layout` doesn't play shown, faded (the drawing
- * reads `style.otherTees`) or left out, or only the tee colors picked; left out, they're gone from
+ * reads `style.otherTees`) or left out, or (Choose tees) only the alternates picked besides it; left out, they're gone from
  * the items, so the map, its framing, the lengths and the legend all leave them out (the lengths
  * keep them with `allLengths`). `pads` false: no tee pads drawn at all. */
 export const otherTeesAs = (doc: CourseDoc, layout: Layout | undefined, t: TeesShown): CourseDoc => {
@@ -582,7 +582,7 @@ export const otherTeesAs = (doc: CourseDoc, layout: Layout | undefined, t: TeesS
   if (mode !== "hidden" && !colors) return { ...doc, style };
   const keep = new Set(doc.holes.map(h => teeFor(doc, h.id, layout?.tee)?.id));
   const holes = new Set(doc.holes.map(h => h.id));
-  const out = { ...doc, style, items: doc.items.filter(i => i.type !== "tee" || !i.holeId || !holes.has(i.holeId) || (colors ? colors.has(i.level) : keep.has(i.id))) };
+  const out = { ...doc, style, items: doc.items.filter(i => i.type !== "tee" || !i.holeId || !holes.has(i.holeId) || keep.has(i.id) || (!!colors && colors.has(i.level))) };
   if (t.allLengths) fullOf.set(out, doc);
   return out;
 };

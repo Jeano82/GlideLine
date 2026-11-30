@@ -2399,11 +2399,11 @@ export const scaleBar = (x: number, y: number, pxPerFt: number, ts: number, pal:
 };
 
 /** The layouts the course map gives numbers for: every one, or (tees left out, and their lengths
- * not kept) its main one alone, or those whose tee color is drawn. */
+ * not kept) its main one alone, or it and those whose tees were chosen. */
 const drawnLayouts = (doc: CourseDoc) => {
   const s = doc.style;
   if (listsEveryTee(doc) || s.teePads === false) return doc.layouts;
-  if (s.teeColors?.length) { const ls = doc.layouts.filter(l => s.teeColors!.includes(l.tee)); return ls.length ? ls : [mapLayoutOf(doc)]; }
+  if (s.teeColors?.length) { const main = mapLayoutOf(doc); return doc.layouts.filter(l => l.id === main.id || s.teeColors!.includes(l.tee)); }
   return s.otherTees === "hidden" ? [mapLayoutOf(doc)] : doc.layouts;
 };
 

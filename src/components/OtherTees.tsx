@@ -2,7 +2,7 @@
 // layout's own, the colors picked, or none), and whether its lengths still list every tee: the same
 // controls on the course map, the tee signs, the hole pages and Export, on a computer and a phone.
 import { useContext } from "react";
-import { TEE_LEVELS, TEE_ORDER } from "../constants";
+import { TEE_ORDER } from "../constants";
 import { mapLayoutOf, activeLayout } from "../lib/course";
 import { teeColorOf } from "../lib/mapSvg";
 import { teeName } from "../lib/teeSign";
@@ -33,20 +33,24 @@ export const ownTees = (p: TeeSettings): TeeSettings => {
 };
 /** Whether a hole has more than one tee (else only All and None mean anything). */
 export const severalTees = (doc: CourseDoc) => doc.holes.some(h => doc.items.filter(i => i.type === "tee" && i.holeId === h.id).length > 1);
-/** The choices, the layout's own named by it ("Long only"; several layouts at once: "Own only"). */
-export const teeShowOptions = (doc: CourseDoc, own: string | null) => [
-  { value: "all" as const, label: "All" },
-  ...(severalTees(doc) ? [{ value: "faded" as const, label: "Others faded" }, { value: "own" as const, label: own ? `${own} only` : "Own only" }] : []),
-  ...(teeLevelsOf(doc).length > 1 ? [{ value: "custom" as const, label: "Pick colors" }] : []),
-  { value: "none" as const, label: "None" }
+/** A tee as players name it: by its layout (Long tee) where it has one, else its color (Blue tee). */
+export const teeWord = (doc: CourseDoc, l: TeeLevel) => `${teeName(doc, l)} tee`;
+/** The choices, in disc golf's words: a hole's other tees are its alternates; the layout's own tee
+ * named by it ("Long tee only"; the course map's every hole: "Long tees only"; several layouts at
+ * once: "Each layout's tee only"). */
+export const teeShowOptions = (doc: CourseDoc, own: string | null, many = false) => [
+  { value: "all" as const, label: "All tees" },
+  ...(severalTees(doc) ? [{ value: "faded" as const, label: "Alternates faded" }, { value: "own" as const, label: own ? `${own} ${many ? "tees" : "tee"} only` : "Each layout's tee only" }] : []),
+  ...(teeLevelsOf(doc).length > 1 ? [{ value: "custom" as const, label: "Choose tees" }] : []),
+  { value: "none" as const, label: "No tees" }
 ];
 
-/** Which tee pads, then (Pick colors) the colors, each on or off, and (a pad or color left out) the
+/** Which tees, then (Choose tees) each tee on or off, and (a tee left out) the
  * lengths of every tee still listed or not. `lengths`: what that toggle says, null for none. */
-export function TeePadsControl({ t, own, onSet, lengths, testid }: { t: TeeSettings; own: string | null; onSet: (p: TeeSettings) => void; lengths: string | null; testid: string }) {
+export function TeePadsControl({ t, own, many, onSet, lengths, testid }: { t: TeeSettings; own: string | null; many?: boolean; onSet: (p: TeeSettings) => void; lengths: string | null; testid: string }) {
   const doc = useCourse(c => c.doc);
   const menu = useContext(MenuRows);
-  const value = teeShowOf(t), options = teeShowOptions(doc, own);
+  const value = teeShowOf(t), options = teeShowOptions(doc, own, many);
   const picked = t.teeColors ?? [];
   const toggle = (l: TeeLevel) => {
     const next = picked.includes(l) ? picked.filter(x => x !== l) : TEE_ORDER.filter(x => x === l || picked.includes(x));
@@ -54,12 +58,12 @@ export function TeePadsControl({ t, own, onSet, lengths, testid }: { t: TeeSetti
   };
   return (
     <>
-      <ChipPick label="Tee pads" testid={`${testid}-pads`} value={options.some(o => o.value === value) ? value : "all"} onChange={v => onSet(teeShowPatch(v, doc))} options={options} />
+      <ChipPick label="Tees" testid={`${testid}-pads`} value={options.some(o => o.value === value) ? value : "all"} onChange={v => onSet(teeShowPatch(v, doc))} options={options} />
       {value === "custom" && (
-        <div className={menu ? "flex flex-col gap-0.5 mt-1.5" : "flex flex-wrap gap-1 mt-1.5"} role="group" aria-label="Tee colors drawn" data-testid={`${testid}-colors`}>
+        <div className={menu ? "flex flex-col gap-0.5 mt-1.5" : "flex flex-wrap gap-1 mt-1.5"} role="group" aria-label="Tees drawn" data-testid={`${testid}-colors`}>
           {teeLevelsOf(doc).map(l => {
             const on = picked.includes(l), dot = <span className="w-2.5 h-2.5 rounded-full border border-black/30 ring-1 ring-white/40 shrink-0" style={{ background: teeColorOf(doc.style, l) }} />;
-            const name = teeName(doc, l) === TEE_LEVELS[l].label ? `${TEE_LEVELS[l].label} tees` : teeName(doc, l);
+            const name = teeWord(doc, l);
             return menu
               ? <button key={l} type="button" role="checkbox" aria-checked={on} onClick={() => toggle(l)} className={`w-full flex items-center gap-3 text-left rounded-[18px] px-3 min-h-[46px] py-2 transition-colors ${FOCUS} ${on ? "bg-orange-300 text-zinc-950" : "text-zinc-100 active:bg-white/[0.1]"}`}>{dot}<span className="text-[15px] font-semibold leading-tight">{name}</span></button>
               : <button key={l} type="button" aria-pressed={on} onClick={() => toggle(l)} className={chipCls(on)}>{dot}{name}</button>;
@@ -89,10 +93,10 @@ export function TeePadsPick({ forMap, t, fade, onSet, onFade, lengths, testid }:
             options={doc.layouts.map(l => ({ value: l.id, label: l.name, color: teeColorOf(doc.style, l.tee) }))} />
         </Field>
       )}
-      <Field label="Tee pads" help="other-tees">
-        <TeePadsControl t={t} own={layout?.name ?? null} onSet={onSet} lengths={lengths} testid={testid} />
+      <Field label="Tees" help="other-tees">
+        <TeePadsControl t={t} own={layout?.name ?? null} many={forMap} onSet={onSet} lengths={lengths} testid={testid} />
       </Field>
-      {teeShowOf(t) === "faded" && <Slider label="Others faded to" min={0.05} max={0.9} step={0.05} value={fade} onChange={v => onFade(v, false)} onDone={commit} format={v => `${Math.round(v * 100)}%`} />}
+      {teeShowOf(t) === "faded" && <Slider label="Alternates faded to" min={0.05} max={0.9} step={0.05} value={fade} onChange={v => onFade(v, false)} onDone={commit} format={v => `${Math.round(v * 100)}%`} />}
     </div>
   );
 }

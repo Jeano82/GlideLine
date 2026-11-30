@@ -210,7 +210,7 @@ function TeeSignSettings() {
         <Segmented label="Other holes on the sign" value={eff.others} onChange={v => patch({ others: v })} options={[{ value: "faded", label: "Faded" }, { value: "hidden", label: "Hidden" }, { value: "shown", label: "Shown" }]} />
       </Field>
       {eff.others === "faded" && <Slider label="How much they show" min={0.05} max={0.9} step={0.05} value={eff.fade} onChange={v => patch({ fade: v }, false)} onDone={() => useCourse.getState().commit()} format={v => `${Math.round(v * 100)}%`} />}
-      <TeePadsPick testid="sign-tees" t={{ otherTees: eff.otherTees, teePads: eff.teePads, teeColors: eff.teeColors?.length ? eff.teeColors : undefined, allLengths: eff.allLengths }} fade={eff.teeFade} lengths="Every tee's length" onSet={p => patch(forHole ? ownTees(p) : p)} onFade={(v, h) => patch({ teeFade: v }, h)} />
+      <TeePadsPick testid="sign-tees" t={{ otherTees: eff.otherTees, teePads: eff.teePads, teeColors: eff.teeColors?.length ? eff.teeColors : undefined, allLengths: eff.allLengths }} fade={eff.teeFade} lengths="Lengths for every tee" onSet={p => patch(forHole ? ownTees(p) : p)} onFade={(v, h) => patch({ teeFade: v }, h)} />
       <div data-testid="sign-parts">
         {(["throwLine", "distances", "circle"] as const).map(id => <Toggle key={id} label={SIGN_PARTS.find(p => p.id === id)!.label} checked={eff.show(id)} onChange={v => patch({ show: { ...own.show, [id]: v } })} />)}
       </div>
@@ -309,7 +309,7 @@ export function DesignPanel() {
         <Toggle label="Throw lines" checked={s.throwLines} onChange={v => setStyle({ throwLines: v })} />
         <Toggle label="Distances" checked={s.distances} onChange={v => setStyle({ distances: v })} />
         <Toggle label="Putting circle" checked={s.circle} onChange={v => setStyle({ circle: v })} />
-        <div className="mt-3"><TeePadsPick forMap testid="map-tees" t={{ otherTees: s.otherTees, teePads: s.teePads, teeColors: s.teeColors, allLengths: s.allLengths }} fade={s.otherTeeFade ?? TEE_FADE} lengths="Every layout's lengths" onSet={p => setStyle(p)} onFade={(v, h) => setStyle({ otherTeeFade: v }, h)} /></div>
+        <div className="mt-3"><TeePadsPick forMap testid="map-tees" t={{ otherTees: s.otherTees, teePads: s.teePads, teeColors: s.teeColors, allLengths: s.allLengths }} fade={s.otherTeeFade ?? TEE_FADE} lengths="Lengths for every layout" onSet={p => setStyle(p)} onFade={(v, h) => setStyle({ otherTeeFade: v }, h)} /></div>
         <MapLines />
       </Section>
       <Section title="Amenity marks" help="amenities" testid="amenity-marks">

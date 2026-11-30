@@ -161,7 +161,7 @@ function LayoutsPick({ picked, onPick, label, testid, forMap }: { picked: Layout
 }
 
 /** Which tee pads what's made draws: the same setting as the Map step's (the course's own, for every
- * hole), so the preview shows what's made. `own`: the one layout picked, else "Own only". */
+ * hole), so the preview shows what's made. `own`: the one layout picked, else none (each layout's tee). */
 function teeChoices(kind: "map" | "sign" | "page", doc: CourseDoc, own: string | null): Choice[] {
   const s = doc.style;
   const src = kind === "map" ? s : kind === "sign" ? s.sign : s.holePage;
@@ -170,8 +170,8 @@ function teeChoices(kind: "map" | "sign" | "page", doc: CourseDoc, own: string |
     if (kind === "map") setStyle(p);
     else changeDoc(d => ({ style: { ...d.style, [kind === "sign" ? "sign" : "holePage"]: { ...(kind === "sign" ? d.style.sign : d.style.holePage), ...p } } }));
   };
-  const label = teeShowOptions(doc, own).find(o => o.value === teeShowOf(t))?.label ?? "All";
-  return [{ id: "pads", name: "Tee pads", value: label, control: <TeePadsControl t={t} own={own} onSet={set} lengths={kind === "map" ? "Every layout's lengths" : "Every tee's length"} testid={`${kind}-export`} /> }];
+  const label = teeShowOptions(doc, own, kind === "map").find(o => o.value === teeShowOf(t))?.label ?? "All tees";
+  return [{ id: "pads", name: "Tees", value: label, control: <TeePadsControl t={t} own={own} many={kind === "map"} onSet={set} lengths={kind === "map" ? "Lengths for every layout" : "Lengths for every tee"} testid={`${kind}-export`} /> }];
 }
 
 /** The parts and what they cost, and the prices to change. */

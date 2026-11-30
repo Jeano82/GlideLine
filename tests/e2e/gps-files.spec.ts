@@ -441,7 +441,7 @@ test("named tees from a file: the park found and brought in first, then a layout
   // (two of the three, with the other tees left out: each sign only its own tee)
   await signs.getByTestId("sign-layout").getByRole("button", { name: "Short" }).click();
   await expect(page.getByTestId("export-signs-zip")).toContainText("Download 2 sign pictures");
-  await signs.getByRole("radiogroup", { name: "Tee pads" }).getByRole("radio", { name: "Own only" }).click();
+  await signs.getByRole("radiogroup", { name: "Tees" }).getByRole("radio", { name: "Each layout's tee only" }).click();
   plainExpect((await course(page)).style.sign.otherTees).toBe("hidden");
   const [two] = await Promise.all([page.waitForEvent("download", { timeout: 240_000 }), page.getByTestId("export-signs-zip").click()]);
   const zip2 = await JSZip.loadAsync(readFileSync((await two.path())!));

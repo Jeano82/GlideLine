@@ -5,7 +5,7 @@ import { usePageShown } from "../state/exportPick";
 import { latitudeOf, paintLight, sunFromOf } from "../lib/mapLook";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BoxSelect, Compass, Maximize2, Minus, PersonStanding, Plus, RotateCcw, RotateCw } from "lucide-react";
-import { FOCUS } from "./ui";
+import { FOCUS, HelpLink } from "./ui";
 import { ViewToggle } from "./ViewToggle";
 import { PlotPill } from "./DrawBar";
 import { CourseView } from "../viewport/CourseView";
@@ -66,7 +66,7 @@ function LostView({ why, touch, onRetry }: { why: "lost" | "blocked"; touch: boo
   return (
     <div className="absolute inset-0 z-[15] flex items-center justify-center p-4 bg-zinc-950" role="alert" data-testid="view-lost">
       <div className="w-full max-w-sm glass rounded-2xl border border-white/[0.08] p-5">
-        <div className="text-base font-semibold text-zinc-50">{why === "lost" ? "The map stopped drawing" : "3D is turned off for this site"}</div>
+        <div className="flex items-center gap-1.5 text-base font-semibold text-zinc-50">{why === "lost" ? "The map stopped drawing" : "3D is turned off for this site"} <HelpLink topic="map-stopped" label="The map stopped drawing" /></div>
         <p className="mt-2 text-sm leading-relaxed text-zinc-300">
           {why === "lost"
             ? "The browser took back the graphics memory the map was using. Phones do this when they run low. Your course isn't affected."

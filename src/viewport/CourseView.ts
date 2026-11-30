@@ -494,6 +494,8 @@ export class CourseView {
       const back = () => {
         this.lostAt = 0;
         clearTimeout(this.lostTimer);
+        // (three makes its shadow pass anew when the graphics come back)
+        this.shadowsBySun();
         this.restored = true;
         this.onLost?.(false);
       };
@@ -562,10 +564,7 @@ export class CourseView {
     // three picks the shadows' casters by the picture's camera's layers, so its shadow pass is
     // handed the shadow camera instead, which sees the shadow set and everything else)
     this.sun.shadow.camera.layers.enable(TREES_SHADOW);
-    {
-      const sm = this.renderer.shadowMap, shadowPass = sm.render.bind(sm), sunCam = this.sun.shadow.camera;
-      sm.render = (lights, scene) => shadowPass(lights, scene, sunCam);
-    }
+    this.shadowsBySun();
     this.miniCam.layers.enable(TREES_SHADOW);
     this.povCam.layers.enable(TREES_SEEN);
     // (how wide the soft edge is, in texels of the shadow picture: three/softShadows)
@@ -902,6 +901,14 @@ export class CourseView {
     this.viewListeners.add(fn);
     fn(this.viewInfo());
     return () => this.viewListeners.delete(fn);
+  }
+
+  /** The trees' layers: the shadow picture takes the set that throws shadows. three picks the
+   * shadows' casters by the picture's camera's layers, so its shadow pass is handed the sun's
+   * shadow camera, which sees that set and everything else. */
+  private shadowsBySun() {
+    const sm = this.renderer.shadowMap, shadowPass = sm.render.bind(sm), sunCam = this.sun.shadow.camera;
+    sm.render = (lights, scene) => shadowPass(lights, scene, sunCam);
   }
 
   invalidate(shadows = false) {
@@ -2455,9 +2462,10 @@ export class CourseView {
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     const dt = this.clock.getDelta();
-    // (no graphics: every draw would fail. Given back: the shadows, the sky's light and the
-    // ponds' mirrors, drawn only on the graphics card, are made again)
-    if (this.lostAt) return;
+    // (no graphics: every draw would fail, also in the moment before the browser says they're
+    // gone. Given back: the shadows, the sky's light and the ponds' mirrors, drawn only on the
+    // graphics card, are made again)
+    if (this.lostAt || this.renderer.getContext().isContextLost()) return;
     if (this.restored) {
       this.restored = false;
       if (this.skyEnv) { this.skyEnvKey = ""; this.updateSkyEnv(this.sunDir.clone()); }

@@ -475,7 +475,7 @@ export interface Hole {
   /** This hole's own tee sign settings (over the course's). */
   sign?: SignSettings;
   /** This hole's own hole page pieces (over the course's). */
-  page?: { layout?: Record<string, PiecePlace> };
+  page?: { layout?: Record<string, PiecePlace>; otherTees?: OtherTees; teeFade?: number; teePads?: boolean; teeColors?: TeeLevel[]; allLengths?: boolean; lines?: LineSettings };
   /** Shown name, e.g. "The Gauntlet" (optional). */
   name?: string;
   /** Par set by hand; unset: worked out from the hole's length, elevation and shape. */
@@ -658,14 +658,43 @@ export interface Sponsor {
 export interface HolePageSettings {
   /** The usual page, or the hole's picture across the whole page with its number (unset: usual). */
   look?: "standard" | "justhole";
+  /** The tees its layout doesn't play: as clear as its own (unset), faded, or left out. */
+  otherTees?: OtherTees;
+  /** How much they show when faded (0..1; unset 0.35). */
+  teeFade?: number;
+  /** false: no tee pads drawn at all, the played one's too (its number and line stay). */
+  teePads?: boolean;
+  /** Choose tees: the alternate tees drawn besides the layout's own (by color; unset or empty: as the rest says). */
+  teeColors?: TeeLevel[];
+  /** With pads left out: the lengths still list every tee (the course map: every layout's numbers). */
+  allLengths?: boolean;
+  /** The pages' own throw lines (unset: the course map's). */
+  lines?: LineSettings;
   layout?: Record<string, PiecePlace>;
   extras?: PrintExtra[];
 }
+/** The tees a layout doesn't play, on a printout: as clear as its own, faded, or left out. */
+export type OtherTees = "shown" | "faded" | "hidden";
+/** How throw lines are drawn (the course map's, or a tee sign's or hole page's own: all of them
+ * together, each unset as it starts). */
+export type LineSettings = Pick<MapStyle, "lineLook" | "lineStyles" | "linesMeet" | "lineWeight" | "arrowLook" | "arrowSize" | "lineEnd" | "lineBends">;
 export interface SignSettings {
   /** The other holes on a sign's map: faded (unset), left out, or as clear as its own. */
   others?: "faded" | "hidden" | "shown";
   /** How much the other holes show when faded (0..1). */
   fade?: number;
+  /** The tees the sign's layout doesn't play (unset: shown). */
+  otherTees?: OtherTees;
+  /** How much they show when faded (0..1; unset 0.35). */
+  teeFade?: number;
+  /** false: no tee pads drawn at all (unset: drawn). */
+  teePads?: boolean;
+  /** Choose tees: the alternate tees drawn besides the layout's own (by color; unset or empty: as the rest says). */
+  teeColors?: TeeLevel[];
+  /** With pads left out: the lengths still list every tee (the course map: every layout's numbers). */
+  allLengths?: boolean;
+  /** The signs' own throw lines (unset: the course map's). */
+  lines?: LineSettings;
   /** Parts shown or left out (unset: as by default). */
   show?: Partial<Record<SignPart, boolean>>;
   /** What fills a wide sign's spot under the notes (unset: the course map). */
@@ -864,6 +893,16 @@ export interface MapStyle {
   /** Putting circle (10 m) around each basket. */
   circle: boolean;
   legend: boolean;
+  /** The tees the map's main layout doesn't play (unset: shown). */
+  otherTees?: OtherTees;
+  /** How much they show when faded (0..1; unset 0.35). */
+  otherTeeFade?: number;
+  /** false: no tee pads drawn at all, the played one's too (unset: drawn). */
+  teePads?: boolean;
+  /** Choose tees: the alternate tees drawn besides the layout's own (by color; unset or empty: as the rest says). */
+  teeColors?: TeeLevel[];
+  /** With pads left out: the lengths still list every tee (the course map: every layout's numbers). */
+  allLengths?: boolean;
   /** Which amenities get a sign on the map: the essentials only, with the comforts near the play
    * (unset), or every one. Poles, lights, flagpoles and gates are drawn as what they are. */
   amenityMarks?: "essentials" | "comforts" | "all";

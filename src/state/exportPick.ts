@@ -3,22 +3,29 @@
 import { create } from "zustand";
 
 export type ExportThing = "map" | "signs" | "pages" | "scorecard" | "picture" | "video" | "data" | "parts";
-export type MapFormat = "pdf" | "png" | "svg";
+export type MapFormat = "pdf" | "png" | "svg" | "zip";
 export type SheetFormat = "pdf" | "zip" | "png" | "svg" | "geojson";
 export type DataFormat = "kml" | "geojson" | "gpx" | "holes" | "stakeout";
+
+/** Layouts picked for an export: all of them, or some by id (none: the one worked on). */
+export type LayoutPicks = string[] | "all";
 
 type Picks = {
   thing: ExportThing;
   mapFormat: MapFormat;
+  /** The layouts a course map is made for: every one, the ones picked, or (none) the map's own. */
+  mapLayouts: LayoutPicks;
   /** "all", or one hole's id. */
   signHoles: string;
   signFormat: SheetFormat;
-  /** A sign for each layout (else the layout worked on). */
-  signEach: boolean;
+  /** The layouts signs are made for: every one, the ones picked, or (none) the one worked on. */
+  signLayouts: LayoutPicks;
   pageHoles: string;
   pageFormat: SheetFormat;
-  pageEach: boolean;
-  cardFormat: "pdf" | "svg";
+  pageLayouts: LayoutPicks;
+  cardFormat: "pdf" | "svg" | "zip";
+  /** The layouts scorecards are made for: every one, the ones picked, or (none) the one worked on. */
+  cardLayouts: LayoutPicks;
   videoHoles: string;
   dataFormat: DataFormat | null;
   set: (patch: Partial<Omit<Picks, "set">>) => void;
@@ -27,13 +34,15 @@ type Picks = {
 export const useExportPick = create<Picks>(set => ({
   thing: "map",
   mapFormat: "pdf",
+  mapLayouts: [],
   signHoles: "all",
   signFormat: "pdf",
-  signEach: false,
+  signLayouts: [],
   pageHoles: "all",
   pageFormat: "pdf",
-  pageEach: false,
+  pageLayouts: [],
   cardFormat: "pdf",
+  cardLayouts: [],
   videoHoles: "all",
   dataFormat: null,
   set: patch => set(patch)

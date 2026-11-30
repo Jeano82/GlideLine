@@ -6,7 +6,7 @@
 import { fitAttr, capAttr } from "./fitText";
 import { FT_PER_M } from "../constants";
 import type { CourseDoc, PinPosition, TeeLevel, Units } from "../types";
-import { activeLayout, holeBaskets, holeTees, taglineOf, throwLine } from "./course";
+import { activeLayout, otherTeesAs, lengthsFrom, withLines, holeBaskets, holeTees, taglineOf, throwLine } from "./course";
 import { dist, rotatePoint } from "./geom";
 import { holeStats } from "./holeStats";
 import { markingsInView, northArrow, palette, scaleBar, wrapSvg, teeLevelOf } from "./mapSvg";
@@ -37,9 +37,11 @@ export const holeLengths = (doc: CourseDoc, holeId: string) => {
   const baskets = holeBaskets(doc, holeId);
   const basket = baskets.find(b => b.position === layout?.pin) ?? baskets[0];
   const st = holeStats(doc, hole, layout);
-  const len = (tee: TeeLevel, pin: PinPosition) => holeStats(doc, hole, { id: "page", name: "", tee, pin }).length;
+  // (every tee's, where the page keeps them though it leaves some pads out)
+  const all = lengthsFrom(doc as CourseDoc);
+  const len = (tee: TeeLevel, pin: PinPosition) => holeStats(all, hole, { id: "page", name: "", tee, pin }).length;
   return {
-    tees: basket ? holeTees(doc, holeId).map(t => ({ level: t.level, length: len(t.level, basket.position) })) : [],
+    tees: basket ? holeTees(all, holeId).map(t => ({ level: t.level, length: len(t.level, basket.position) })) : [],
     pins: baskets.length > 1 ? baskets.map(b => ({ position: b.position, length: len(st.level, b.position) })) : []
   };
 };
@@ -84,6 +86,12 @@ export const renderHolePage = (doc: CourseDoc, holeId: string, size: HolePageSiz
   const { header: DARK, paper: PAPER, ink: INK, soft: SOFT, head: HEAD, body: BODY, accent: ACCENT } = cardStyle(doc);
   const hole = doc.holes.find(h => h.id === holeId);
   if (!hole) return null;
+  // (the tees the page's layout doesn't play: as the pages' settings say)
+  { const o = hole.page, g = doc.style.holePage;
+    // (their own throw lines: the hole's, else every page's; unset, the course map's)
+    const lines = o?.lines ?? g?.lines;
+    if (lines) doc = { ...doc, style: withLines(doc.style, lines) };
+    doc = otherTeesAs(doc, activeLayout(doc), { mode: o?.otherTees ?? g?.otherTees, fade: o?.teeFade ?? g?.teeFade, pads: o?.teePads ?? g?.teePads, colors: o?.teeColors ?? g?.teeColors, allLengths: o?.allLengths ?? g?.allLengths }); }
   const page = HOLE_PAGES[size];
   const W = page.w * 72, H = page.h * 72;
   const u = Math.min(W, H) / 612;

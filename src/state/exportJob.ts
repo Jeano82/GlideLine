@@ -51,7 +51,11 @@ export const runExport = async (label: string, fn: (job: JobControl) => Promise<
     if (ctrl.signal.aborted || isCancel(err)) toast(`Cancelled: ${label}.`, "info");
     else {
       console.error(err);
-      toast(err instanceof Error ? err.message : "That export failed.", "error");
+      // (a long message stays long enough to read)
+      const text = err instanceof Error ? err.message : "That export failed.";
+      // (an error that brings its own button, as a video's Copy details: shown on it, longer)
+      const action = (err as { action?: { label: string; run: () => void } } | null)?.action;
+      toast(text, "error", false, action, action ? 60000 : Math.max(6000, text.length * 70));
     }
     return false;
   } finally {

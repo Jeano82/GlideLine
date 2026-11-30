@@ -1,6 +1,6 @@
 // Showing the lie of the land: contour lines and hill shading worked out from the terrain.
 import { computeContourSegments, getContourInterval } from "./terrain";
-import { heightAt, terrainStats } from "./terrainGrid";
+import { heightSampler, terrainStats } from "./terrainGrid";
 
 export type Contours = { segments: { x1: number; y1: number; x2: number; y2: number; level: number }[]; interval: number };
 
@@ -90,7 +90,8 @@ export const hillshadeCanvas = (heights: Record<string, number>, grid: number, w
   if (!ctx) return canvas;
   const img = ctx.createImageData(w, h);
   const z = new Float32Array(w * h);
-  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) z[j * w + i] = heightAt(heights, grid, (i + 0.5) * ftPerPx, (j + 0.5) * ftPerPx);
+  const zAt = heightSampler(heights, grid, width, height);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) z[j * w + i] = zAt((i + 0.5) * ftPerPx, (j + 0.5) * ftPerPx);
   // Exaggerated just enough that a gentle course's rises show (the steeper slopes at about 20
   // degrees) and a steep one's don't go black
   if (exaggerate === undefined) {

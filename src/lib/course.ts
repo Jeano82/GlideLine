@@ -3,7 +3,7 @@ import { CIRCLE_ONE_FT, DEFAULT_CANVAS, DEFAULT_FAIRWAY_FT, DEFAULT_PAD, LINE_KI
 import type {
   AmenityItem, AmenityKind, AreaItem, AreaKind, BasketItem, CourseDoc, CourseItem, CourseRules, DropZoneItem, Hole, LabelItem,
   Layout, LineItem, LineKind, MandoItem, MapStyle, P, PinPosition, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem
-, RockItem, RockKind, RockStone } from "../types";
+, RockItem, RockKind, RockStone, OtherTees, LineSettings } from "../types";
 import { centroid, corridor, dist, nearestAlong, nearestOnSegment, pathLength, pointAlong, pointInPolygon, smoothClosed, smoothPath, subPath } from "./geom";
 import { landscapeOf } from "./landscapes";
 import { flyoverOf, keysAsTheyFlew } from "./flight";
@@ -553,6 +553,39 @@ export const basketFor = (doc: Pick<CourseDoc, "items">, holeId: string, pin?: P
 };
 
 export const activeLayout = (doc: Pick<CourseDoc, "layouts" | "activeLayout">) => doc.layouts.find(l => l.id === doc.activeLayout) ?? doc.layouts[0];
+/** The settings that say how throw lines are drawn. */
+export const LINE_KEYS = ["lineLook", "lineStyles", "linesMeet", "lineWeight", "arrowLook", "arrowSize", "lineEnd", "lineBends"] as const;
+/** A style's line settings, all of them. */
+export const linesOf = (s: MapStyle): LineSettings => Object.fromEntries(LINE_KEYS.map(k => [k, s[k]])) as LineSettings;
+/** A style with a printout's own lines in place of the course map's (all of them: one unset is as it starts). */
+export const withLines = (s: MapStyle, lines?: LineSettings): MapStyle =>
+  lines ? { ...s, ...Object.fromEntries(LINE_KEYS.map(k => [k, undefined])), ...lines } : s;
+/** How much the tees a layout doesn't play show when faded, unless set. */
+export const TEE_FADE = 0.35;
+/** How a printout draws its tee pads (each unset as it starts: every pad drawn). */
+export type TeesShown = { mode?: OtherTees; fade?: number; pads?: boolean; colors?: TeeLevel[]; allLengths?: boolean };
+/** The whole course behind a printout that leaves tees out but lists every tee's length. */
+const fullOf = new WeakMap<CourseDoc, CourseDoc>();
+/** The course a printout's lengths are measured on: the whole course where they list every tee,
+ * else the one it draws. */
+export const lengthsFrom = (doc: CourseDoc) => fullOf.get(doc) ?? doc;
+/** Whether a printout's lengths list tees it leaves out. */
+export const listsEveryTee = (doc: CourseDoc) => fullOf.has(doc);
+/** The course as a printout draws it: the tees `layout` doesn't play shown, faded (the drawing
+ * reads `style.otherTees`) or left out, or (Choose tees) only the alternates picked besides it; left out, they're gone from
+ * the items, so the map, its framing, the lengths and the legend all leave them out (the lengths
+ * keep them with `allLengths`). `pads` false: no tee pads drawn at all. */
+export const otherTeesAs = (doc: CourseDoc, layout: Layout | undefined, t: TeesShown): CourseDoc => {
+  const colors = t.pads !== false && t.colors?.length ? new Set(t.colors) : null;
+  const mode = colors ? undefined : t.mode;
+  const style = { ...doc.style, otherTees: mode === "faded" || mode === "hidden" ? mode : undefined, otherTeeFade: t.fade, teePads: t.pads === false ? false : undefined };
+  if (mode !== "hidden" && !colors) return { ...doc, style };
+  const keep = new Set(doc.holes.map(h => teeFor(doc, h.id, layout?.tee)?.id));
+  const holes = new Set(doc.holes.map(h => h.id));
+  const out = { ...doc, style, items: doc.items.filter(i => i.type !== "tee" || !i.holeId || !holes.has(i.holeId) || keep.has(i.id) || (!!colors && colors.has(i.level))) };
+  if (t.allLengths) fullOf.set(out, doc);
+  return out;
+};
 /** The layout the course map draws as its main line: its own, else the one Design is on. */
 export const mapLayoutOf = (doc: Pick<CourseDoc, "layouts" | "activeLayout" | "style">) => doc.layouts.find(l => l.id === doc.style.mapLayout) ?? activeLayout(doc);
 

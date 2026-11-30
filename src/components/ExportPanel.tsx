@@ -14,16 +14,17 @@ import { HOLE_PAGES, renderHolePage, type HolePageSize } from "../lib/holePage";
 import { PRICE_LABELS, fmtConcrete, holeGeoJSON, holesCsv, partsCsv, partsList, priceOf, stakeOutCsv, toGPX, toGeoJSON, toKML, type PriceKey } from "../lib/exports";
 import { canvasBlob, pdfFromPages, pdfPage, pngUnder, printDpi, svgToCanvas } from "../lib/raster";
 import { courseStats, holeStats } from "../lib/holeStats";
-import { holeLabel, holeNumber } from "../lib/course";
+import { holeLabel, holeNumber, mapLayoutOf } from "../lib/course";
 import { VIDEO_SIZES, VIDEO_HOLD, type VideoResolution } from "../lib/video";
 import { autoSeconds, flightClock, flyoverOf, keySeconds } from "../lib/flight";
 import { changeDoc, getDoc, useCourse, useEditor } from "../state/course";
 import { download, fileName, saveCourseFile } from "../state/files";
 import { runExport, useExportJob, type JobControl } from "../state/exportJob";
 import { recordVideo, useVideoSettings } from "../state/video";
-import { IN_3D, useExportPick, type DataFormat, type ExportThing, type MapFormat, type SheetFormat } from "../state/exportPick";
+import { IN_3D, useExportPick, type DataFormat, type ExportThing, type LayoutPicks, type MapFormat, type SheetFormat } from "../state/exportPick";
 import { toast } from "../state/toast";
 import type { CourseDoc, Layout, PaperSize } from "../types";
+import { TeePadsControl, ownLevelOf, teeShowOf, teeShowOptions, type TeeSettings } from "./OtherTees";
 import { getView } from "../state/view";
 import { pickLayout, select } from "../state/actions";
 import { TEE_LEVELS } from "../constants";
@@ -31,16 +32,28 @@ import { reliefOf } from "./useRelief";
 import { canopyFor } from "../lib/forest";
 import { setStyle } from "./DesignPanel";
 import { ExportBanner } from "./ExportProgress";
-import { ChipPick, Field, HelpLink, MenuRows, NumberInput, Section, Segmented } from "./ui";
+import { ChipPick, chipCls, Field, FOCUS, HelpLink, MenuRows, NumberInput, Section, Segmented } from "./ui";
 import { ActRow, GlassBar, type BarSetting } from "./mobile/GlassBar";
 
 const svgBlob = (svg: string) => new Blob([svg], { type: "image/svg+xml" });
 const two = (i: number) => String(i).padStart(2, "0");
-/** The course as each layout plays it (`each`), or as it is: what a sign or page is made from. */
-const played = (d: CourseDoc, each: boolean): { d: CourseDoc; layout: Layout | null }[] =>
-  each && d.layouts.length > 1 ? d.layouts.map(l => ({ d: { ...d, activeLayout: l.id }, layout: l })) : [{ d, layout: null }];
+/** The layouts picked for an export: every one, the ones picked, or (none picked) `current`. */
+const chosen = (d: CourseDoc, picked: LayoutPicks, current: string): Layout[] => {
+  if (picked === "all") return d.layouts;
+  const ls = d.layouts.filter(l => picked.includes(l.id));
+  return ls.length ? ls : d.layouts.filter(l => l.id === current).slice(0, 1);
+};
+/** The course as each layout picked plays it (more than one: each with its name, for its folder),
+ * or as the one picked plays it: what a sign or page is made from. */
+const played = (d: CourseDoc, ls: Layout[]): { d: CourseDoc; layout: Layout | null }[] =>
+  ls.length > 1 ? ls.map(l => ({ d: { ...d, activeLayout: l.id }, layout: l })) : [{ d: ls[0] ? { ...d, activeLayout: ls[0].id } : d, layout: null }];
+/** The course map for each layout picked (that layout its main one), or for the one picked. */
+const mapped = (d: CourseDoc, ls: Layout[]): { d: CourseDoc; layout: Layout | null }[] =>
+  ls.length > 1 ? ls.map(l => ({ d: { ...d, style: { ...d.style, mapLayout: l.id } }, layout: l })) : [{ d: ls[0] ? { ...d, style: { ...d.style, mapLayout: ls[0].id } } : d, layout: null }];
+/** A layout's name in a file's. */
+const slugOf = (l: Layout) => l.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "layout";
 /** A layout's folder in a ZIP. */
-const folderOf = (l: Layout | null) => (l ? `${l.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "layout"}/` : "");
+const folderOf = (l: Layout | null) => (l ? `${slugOf(l)}/` : "");
 
 /** Hands the file to the browser, and says so (a download can go by unnoticed). */
 const save = (blob: Blob, name: string) => {
@@ -105,13 +118,60 @@ function HolePick({ value, onChange, label, testid }: { value: string; onChange:
   return <ChipPick label={label} testid={testid} value={holes.some(h => h.id === value) ? value : "all"} options={options} onChange={onChange} />;
 }
 
-/** The layouts a sign or page is made for: all of them, or one (the one worked on, as the holes'
- * column picks it); as Holes has it, All first. */
-function LayoutPick({ each, onEach, label, testid }: { each: boolean; onEach: (each: boolean) => void; label: string; testid: string }) {
+/** The layouts a map, sign or page is made for: All, or any of them, each picked or not (as Apply to
+ * holes picks holes). None picked: the one worked on (the map: its main layout). The preview shows
+ * the one just picked. */
+function LayoutsPick({ picked, onPick, label, testid, forMap }: { picked: LayoutPicks; onPick: (v: LayoutPicks) => void; label: string; testid: string; forMap?: boolean }) {
   const doc = useCourse(s => s.doc);
   const menu = useContext(MenuRows);
-  const options = [{ value: "each", label: menu ? `All ${doc.layouts.length} layouts` : `All ${doc.layouts.length}` }, ...doc.layouts.map(l => ({ value: l.id, label: l.name, color: TEE_LEVELS[l.tee].color }))];
-  return <ChipPick label={label} testid={testid} value={each ? "each" : doc.activeLayout} options={options} onChange={v => { onEach(v === "each"); if (v !== "each") pickLayout(v); }} />;
+  const current = forMap ? mapLayoutOf(doc).id : doc.activeLayout;
+  const all = picked === "all", ids = chosen(doc, picked, current).map(l => l.id);
+  // (the preview: the course map's main layout, or the one Design is on)
+  const show = (id: string) => (forMap ? setStyle({ mapLayout: id }) : pickLayout(id));
+  const toggle = (id: string) => {
+    // (from All: just the one tapped, as the hole chips go)
+    const from = all ? [] : ids, next = from.includes(id) ? from.filter(x => x !== id) : [...from, id];
+    if (!next.length) return;
+    onPick(next.length === doc.layouts.length ? "all" : next);
+    show(next.includes(id) ? id : next[0]);
+  };
+  const rows = [{ id: "all", label: menu ? `All ${doc.layouts.length} layouts` : `All ${doc.layouts.length}`, on: all, color: undefined as string | undefined, click: () => onPick("all") },
+    ...doc.layouts.map(l => ({ id: l.id, label: l.name, on: ids.includes(l.id), color: TEE_LEVELS[l.tee].color, click: () => toggle(l.id) }))];
+  if (menu) return (
+    <div className="flex flex-col gap-0.5" role="group" aria-label={label} data-testid={testid}>
+      {rows.map(r => (
+        <button key={r.id} type="button" role="checkbox" aria-checked={r.on} onClick={r.click}
+          className={`w-full flex items-center gap-3 text-left rounded-[18px] px-3 min-h-[46px] py-2 transition-colors ${FOCUS} ${r.on ? "bg-orange-300 text-zinc-950" : "text-zinc-100 active:bg-white/[0.1]"}`}>
+          {r.color && <span className="w-3 h-3 rounded-full border border-black/30 ring-1 ring-white/40 shrink-0" style={{ background: r.color }} />}
+          <span className="text-[15px] font-semibold leading-tight">{r.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+  return (
+    <div className="flex flex-wrap gap-1" role="group" aria-label={label} data-testid={testid}>
+      {rows.map(r => (
+        <button key={r.id} type="button" aria-pressed={r.on} onClick={r.click} className={chipCls(r.on)}>
+          {r.color && <span className="w-2.5 h-2.5 rounded-full border border-black/30 ring-1 ring-white/40 shrink-0" style={{ background: r.color }} />}
+          {r.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Which tee pads what's made draws: the same setting as the Map step's (the course's own, for every
+ * hole), so the preview shows what's made. `own`: the one layout picked, else none (each layout's tee). */
+function teeChoices(kind: "map" | "sign" | "page", doc: CourseDoc, own: Layout | null): Choice[] {
+  const s = doc.style;
+  const src = kind === "map" ? s : kind === "sign" ? s.sign : s.holePage;
+  const t: TeeSettings = { otherTees: src?.otherTees, teePads: src?.teePads, teeColors: src?.teeColors?.length ? src.teeColors : undefined, allLengths: src?.allLengths };
+  const set = (p: TeeSettings) => {
+    if (kind === "map") setStyle(p);
+    else changeDoc(d => ({ style: { ...d.style, [kind === "sign" ? "sign" : "holePage"]: { ...(kind === "sign" ? d.style.sign : d.style.holePage), ...p } } }));
+  };
+  const label = teeShowOptions(doc, own?.name ?? null, kind === "map").find(o => o.value === teeShowOf(t))?.label ?? "All tees";
+  return [{ id: "pads", name: "Tees", value: label, control: <TeePadsControl t={t} own={own?.name ?? null} ownLevel={ownLevelOf(doc, own?.tee)} many={kind === "map"} onSet={set} lengths={kind === "map" ? "Lengths for every layout" : "Lengths for every tee"} testid={`${kind}-export`} /> }];
 }
 
 /** The parts and what they cost, and the prices to change. */
@@ -181,10 +241,22 @@ function useThings(): Thing[] {
   const pageSize: HolePageSize = doc.style.holePageSize ?? "letter";
   const one = (id: string) => complete.find(h => h.id === id) ?? null;
   const signHole = one(pick.signHoles), pageHole = one(pick.pageHoles);
-  const multi = doc.layouts.length > 1, signEach = multi && pick.signEach, pageEach = multi && pick.pageEach;
-  const layoutName = doc.layouts.find(l => l.id === doc.activeLayout)?.name ?? "";
-  const layoutChoice = (each: boolean, key: "signEach" | "pageEach", label: string, testid: string): Choice[] =>
-    multi ? [{ id: "layout", name: "Layout", value: each ? `All ${doc.layouts.length}` : layoutName, control: <LayoutPick label={label} testid={testid} each={each} onEach={v => pick.set({ [key]: v })} /> }] : [];
+  const multi = doc.layouts.length > 1;
+  // (the layouts each is made for, and whether that's more than one: a file or folder for each)
+  const signLs = chosen(doc, pick.signLayouts, doc.activeLayout), pageLs = chosen(doc, pick.pageLayouts, doc.activeLayout), mapLs = chosen(doc, pick.mapLayouts, mapLayoutOf(doc).id);
+  const cardLs = chosen(doc, pick.cardLayouts, doc.activeLayout);
+  const signEach = signLs.length > 1, pageEach = pageLs.length > 1, mapEach = mapLs.length > 1, cardEach = cardLs.length > 1;
+  const cardFormats: { value: "pdf" | "svg" | "zip"; label: string }[] = cardEach ? [{ value: "pdf", label: "PDF" }, { value: "zip", label: "SVGs (ZIP)" }] : [{ value: "pdf", label: "PDF" }, { value: "svg", label: "SVG" }];
+  const cardFmt = cardFormats.some(o => o.value === pick.cardFormat) ? pick.cardFormat : "pdf";
+  const namesOf = (picked: LayoutPicks, ls: Layout[]) => (picked === "all" ? `All ${doc.layouts.length}` : ls.map(l => l.name).join(", "));
+  // (several things have more than one hole's tees: the tee choices, where a tee shows at all)
+  const anyTees = doc.items.some(i => i.type === "tee");
+  // (the course map: its own layout's; a map for each layout comes as one PDF or a ZIP of pictures)
+  const mapFormats: { value: MapFormat; label: string }[] = mapEach ? [{ value: "pdf", label: "PDF" }, { value: "zip", label: "Pictures (ZIP)" }] : [{ value: "pdf", label: "PDF" }, { value: "png", label: "PNG" }, { value: "svg", label: "SVG" }];
+  const mapFmt: MapFormat = mapFormats.some(o => o.value === pick.mapFormat) ? pick.mapFormat : "pdf";
+  const layoutChoice = (key: "signLayouts" | "pageLayouts" | "mapLayouts" | "cardLayouts", ls: Layout[], label: string, testid: string): Choice[] =>
+    multi ? [{ id: "layout", name: "Layout", value: namesOf(pick[key], ls), control: <LayoutsPick forMap={key === "mapLayouts"} label={label} testid={testid} picked={pick[key]} onPick={v => pick.set({ [key]: v })} /> }] : [];
+  const tees = (kind: "map" | "sign" | "page", ls: Layout[]) => (anyTees ? teeChoices(kind, doc, ls.length === 1 ? ls[0] : null) : []);
   const videoHoles = one(pick.videoHoles) ? [pick.videoHoles] : complete.map(h => h.id);
   const holesShown = (h: { id: string } | null) => (h ? `Hole ${holeLabel(doc, h.id)}` : `All ${n}`);
   // (a sheet's formats: every hole in a PDF or a ZIP of pictures; one hole's page as a picture or drawing too)
@@ -211,11 +283,32 @@ function useThings(): Thing[] {
     return { p, dpi: printDpi(p.width, p.height) };
   };
   const map: Record<MapFormat, () => void> = {
-    pdf: run("Course map PDF", async job => {
+    pdf: (mapEach ? runLong : run)(mapEach ? "Course maps PDF" : "Course map PDF", async job => {
       const d = getDoc();
-      const { p, dpi } = await poster(d, job);
+      const pages = [];
+      for (const { d: dl, layout } of mapped(d, mapLs)) {
+        stopIfCancelled(job);
+        const { p, dpi } = await poster(dl, job);
+        if (layout) job.progress(null, `Course map, ${layout.name}`);
+        pages.push(await pdfPage(await svgToCanvas(p.svg, p.width, p.height, dpi), p.width, p.height));
+      }
+      stopIfCancelled(job);
       job.progress(null, "Making the PDF");
-      save(await pdfFromPages([await pdfPage(await svgToCanvas(p.svg, p.width, p.height, dpi), p.width, p.height)]), fileName(d, "-map.pdf"));
+      save(await pdfFromPages(pages), fileName(d, mapEach ? "-maps.pdf" : "-map.pdf"));
+    }),
+    zip: runLong("Course map pictures", async job => {
+      const d = getDoc();
+      const zip = new JSZip();
+      for (const { d: dl, layout } of mapped(d, mapLs)) {
+        stopIfCancelled(job);
+        const { p, dpi } = await poster(dl, job);
+        const name = layout ? `map-${slugOf(layout)}` : "map";
+        zip.file(`${name}.png`, await canvasBlob(await svgToCanvas(p.svg, p.width, p.height, dpi)));
+        zip.file(`${name}.svg`, p.svg);
+      }
+      stopIfCancelled(job);
+      job.progress(null, "Making the ZIP");
+      save(await zip.generateAsync({ type: "blob" }), fileName(d, "-maps.zip"));
     }),
     png: run("Course map PNG", async job => {
       const d = getDoc();
@@ -236,7 +329,7 @@ function useThings(): Thing[] {
     if (!holes.length) throw new Error("No hole to export yet.");
     const relief = await art(d);
     const pages = [];
-    const each = played(d, signEach), total = holes.length * each.length;
+    const each = played(d, signLs), total = holes.length * each.length;
     for (const [k, { d: dl }] of each.entries()) for (const [i, h] of holes.entries()) {
       stopIfCancelled(job);
       const at = k * holes.length + i;
@@ -265,7 +358,7 @@ function useThings(): Thing[] {
       const relief = await art(d);
       const zip = new JSZip();
       const holes = signHole ? d.holes.filter(h => h.id === signHole.id) : d.holes;
-      const each = played(d, signEach), total = holes.length * each.length;
+      const each = played(d, signLs), total = holes.length * each.length;
       for (const [k, { d: dl, layout }] of each.entries()) for (const [i, h] of holes.entries()) {
         stopIfCancelled(job);
         const at = k * holes.length + i;
@@ -295,7 +388,7 @@ function useThings(): Thing[] {
 
   // --- Hole pages
   const pickedPages = (d: CourseDoc) => (pageHole ? playable(d).filter(h => h.id === pageHole.id) : playable(d));
-  const pageTotal = (d: CourseDoc) => pickedPages(d).length * played(d, pageEach).length;
+  const pageTotal = (d: CourseDoc) => pickedPages(d).length * played(d, pageLs).length;
   const holeSuffix = (d: CourseDoc, id: string) => `-hole-${holeNumber(d, id)}`;
   const onePage = async (d: CourseDoc) => {
     if (!pageHole) throw new Error("Pick a hole first.");
@@ -309,7 +402,7 @@ function useThings(): Thing[] {
       if (!holes.length) throw new Error("No hole to export yet.");
       const relief = await art(d);
       const out = [];
-      const each = played(d, pageEach), total = pageTotal(d);
+      const each = played(d, pageLs), total = pageTotal(d);
       for (const [k, { d: dl }] of each.entries()) for (const [i, h] of holes.entries()) {
         stopIfCancelled(job);
         const at = k * holes.length + i;
@@ -328,7 +421,7 @@ function useThings(): Thing[] {
       if (!holes.length) throw new Error("No hole to export yet.");
       const relief = await art(d);
       const zip = new JSZip();
-      const each = played(d, pageEach), total = pageTotal(d);
+      const each = played(d, pageLs), total = pageTotal(d);
       for (const [k, { d: dl, layout }] of each.entries()) for (const [i, h] of holes.entries()) {
         stopIfCancelled(job);
         const at = k * holes.length + i;
@@ -357,12 +450,19 @@ function useThings(): Thing[] {
   };
 
   const scorecard = {
-    pdf: run("Scorecard PDF", async () => {
+    // (a card for each layout picked: a page each in the PDF, an SVG each in the ZIP)
+    pdf: run(cardEach ? "Scorecards PDF" : "Scorecard PDF", async () => {
       const d = getDoc();
-      const s = renderScorecard(d);
-      save(await pdfFromPages([await pdfPage(await svgToCanvas(s.svg, s.width, s.height, 300), s.width, s.height)]), fileName(d, "-scorecard.pdf"));
+      const pages = [];
+      for (const { d: dl } of played(d, cardLs)) { const s = renderScorecard(dl); pages.push(await pdfPage(await svgToCanvas(s.svg, s.width, s.height, 300), s.width, s.height)); }
+      save(await pdfFromPages(pages), fileName(d, cardEach ? "-scorecards.pdf" : "-scorecard.pdf"));
     }),
-    svg: run("Scorecard SVG", () => save(svgBlob(renderScorecard(getDoc()).svg), fileName(getDoc(), "-scorecard.svg")))
+    svg: run("Scorecard SVG", () => { const d = getDoc(); save(svgBlob(renderScorecard(played(d, cardLs)[0].d).svg), fileName(d, "-scorecard.svg")); }),
+    zip: run("Scorecards", async () => {
+      const d = getDoc(), zip = new JSZip();
+      for (const { d: dl, layout } of played(d, cardLs)) zip.file(`scorecard${layout ? `-${slugOf(layout)}` : ""}.svg`, renderScorecard(dl).svg);
+      save(await zip.generateAsync({ type: "blob" }), fileName(d, "-scorecards.zip"));
+    })
   };
   // (the 3D view as it is in the preview, nothing picked)
   const snapshot = run("Picture of the 3D view", async () => {
@@ -392,8 +492,8 @@ function useThings(): Thing[] {
   // (each layout's sign for one hole: still a PDF or a ZIP of them)
   const signFormats = sheetFormats(!!signHole && !signEach), signFmt = formatOf(pick.signFormat, signFormats);
   const pageFormats = sheetFormats(!!pageHole && !pageEach, true), pageFmt = formatOf(pick.pageFormat, pageFormats);
-  const signCount = (signHole ? 1 : n) * (signEach ? doc.layouts.length : 1), pageCount = (pageHole ? 1 : n) * (pageEach ? doc.layouts.length : 1);
-  const forLayout = (each: boolean) => (multi ? ` · ${each ? `all ${doc.layouts.length} layouts` : layoutName}` : "");
+  const signCount = (signHole ? 1 : n) * signLs.length, pageCount = (pageHole ? 1 : n) * pageLs.length;
+  const forLayout = (picked: LayoutPicks, ls: Layout[]) => (multi ? ` · ${picked === "all" ? `all ${doc.layouts.length} layouts` : ls.map(l => l.name).join(", ")}` : "");
   const fmtName = (f: string) => (f === "zip" ? "pictures" : f.toUpperCase());
   // (a hole picked: the preview shows its sign or page)
   const holeTo = (key: "signHoles" | "pageHoles", tab: "sign" | "page") => (id: string) => {
@@ -404,20 +504,23 @@ function useThings(): Thing[] {
   return [
     {
       id: "map", name: "Course map", icon: MapIcon, help: "print",
-      summary: `${PAPER_SHORT[doc.style.paper]} · ${pick.mapFormat.toUpperCase()}`,
+      summary: `${PAPER_SHORT[doc.style.paper]} · ${mapFmt.toUpperCase()}${forLayout(pick.mapLayouts, mapLs)}`,
       choices: [
+        ...layoutChoice("mapLayouts", mapLs, "Course maps for", "map-export-layout"),
+        ...tees("map", mapLs),
         { id: "paper", name: "Paper", value: PAPER_SHORT[doc.style.paper], control: <ChipPick label="Map paper" testid="map-paper" value={doc.style.paper} options={sizes(PAPER, PAPER_SHORT)} onChange={v => setStyle({ paper: v })} /> },
-        { id: "format", name: "Format", value: pick.mapFormat.toUpperCase(), control: <Segmented label="Map format" value={pick.mapFormat} onChange={v => pick.set({ mapFormat: v })} options={[{ value: "pdf", label: "PDF" }, { value: "png", label: "PNG" }, { value: "svg", label: "SVG" }]} /> }
+        { id: "format", name: "Format", value: mapFmt === "zip" ? "ZIP" : mapFmt.toUpperCase(), control: <Segmented label="Map format" value={mapFmt} onChange={v => pick.set({ mapFormat: v })} options={mapFormats} /> }
       ],
-      go: { label: `Download ${pick.mapFormat.toUpperCase()}`, short: "Download", run: map[pick.mapFormat], testid: `export-map-${pick.mapFormat}`, off: off(false) },
-      note: PAPER[doc.style.paper].label
+      go: { label: mapEach ? `Download ${mapLs.length} ${mapFmt === "zip" ? "map pictures" : "maps"}` : `Download ${mapFmt.toUpperCase()}`, short: "Download", run: map[mapFmt], testid: `export-map-${mapFmt}`, off: off(false) },
+      note: mapEach ? `${PAPER[doc.style.paper].label}. ${mapFmt === "zip" ? "A PNG and an SVG for each layout." : "One page for each layout."}` : PAPER[doc.style.paper].label
     },
     {
       id: "signs", name: "Tee signs", icon: Signpost, help: "print",
-      summary: `${SIGN_SHORT[signSize]} · ${signHole ? `hole ${holeLabel(doc, signHole.id)}` : `all ${n}`}${forLayout(signEach)}`,
+      summary: `${SIGN_SHORT[signSize]} · ${signHole ? `hole ${holeLabel(doc, signHole.id)}` : `all ${n}`}${forLayout(pick.signLayouts, signLs)}`,
       choices: [
         { id: "holes", name: "Holes", value: holesShown(signHole), control: <HolePick label="Tee signs to export" testid="sign-pick" value={pick.signHoles} onChange={holeTo("signHoles", "sign")} /> },
-        ...layoutChoice(signEach, "signEach", "Tee signs for", "sign-layout"),
+        ...layoutChoice("signLayouts", signLs, "Tee signs for", "sign-layout"),
+        ...tees("sign", signLs),
         { id: "size", name: "Size", value: SIGN_SHORT[signSize], control: <ChipPick label="Tee sign size" testid="sign-size" value={signSize} options={sizes(SIGN_SIZES, SIGN_SHORT)} onChange={v => setStyle({ signSize: v })} /> },
         { id: "format", name: "Format", value: signFmt === "zip" ? "ZIP" : signFmt.toUpperCase(), control: <Segmented label="Tee sign format" value={signFmt} onChange={v => pick.set({ signFormat: v })} options={signFormats} /> }
       ],
@@ -430,10 +533,11 @@ function useThings(): Thing[] {
     },
     {
       id: "pages", name: "Hole pages", icon: BookOpen, help: "hole-by-hole",
-      summary: `${PAGE_SHORT[pageSize]} · ${pageHole ? `hole ${holeLabel(doc, pageHole.id)}` : `all ${n}`}${forLayout(pageEach)}`,
+      summary: `${PAGE_SHORT[pageSize]} · ${pageHole ? `hole ${holeLabel(doc, pageHole.id)}` : `all ${n}`}${forLayout(pick.pageLayouts, pageLs)}`,
       choices: [
         { id: "holes", name: "Holes", value: holesShown(pageHole), control: <HolePick label="Hole to export" testid="hole-pick" value={pick.pageHoles} onChange={holeTo("pageHoles", "page")} /> },
-        ...layoutChoice(pageEach, "pageEach", "Hole pages for", "page-layout"),
+        ...layoutChoice("pageLayouts", pageLs, "Hole pages for", "page-layout"),
+        ...tees("page", pageLs),
         { id: "size", name: "Size", value: PAGE_SHORT[pageSize], control: <div data-testid="hole-page-size"><ChipPick label="Hole page size" value={pageSize} options={sizes(HOLE_PAGES, PAGE_SHORT)} onChange={v => setStyle({ holePageSize: v })} /></div> },
         { id: "format", name: "Format", value: pageFmt === "zip" ? "ZIP" : pageFmt === "geojson" ? "GeoJSON" : pageFmt.toUpperCase(), control: <Segmented label="Hole page format" value={pageFmt} onChange={v => pick.set({ pageFormat: v })} options={pageFormats} /> }
       ],
@@ -447,9 +551,13 @@ function useThings(): Thing[] {
     },
     {
       id: "scorecard", name: "Scorecard", icon: Table2, help: "print",
-      summary: pick.cardFormat.toUpperCase(),
-      choices: [{ id: "format", name: "Format", value: pick.cardFormat.toUpperCase(), control: <Segmented label="Scorecard format" value={pick.cardFormat} onChange={v => pick.set({ cardFormat: v })} options={[{ value: "pdf", label: "PDF" }, { value: "svg", label: "SVG" }]} /> }],
-      go: { label: `Download ${pick.cardFormat.toUpperCase()}`, short: "Download", run: scorecard[pick.cardFormat], testid: pick.cardFormat === "pdf" ? "export-scorecard" : "export-scorecard-svg", off: off() }
+      summary: `${cardFmt.toUpperCase()}${forLayout(pick.cardLayouts, cardLs)}`,
+      choices: [
+        ...layoutChoice("cardLayouts", cardLs, "Scorecards for", "card-layout"),
+        { id: "format", name: "Format", value: cardFmt === "zip" ? "ZIP" : cardFmt.toUpperCase(), control: <Segmented label="Scorecard format" value={cardFmt} onChange={v => pick.set({ cardFormat: v })} options={cardFormats} /> }
+      ],
+      go: { label: cardEach ? `Download ${cardLs.length} scorecards` : `Download ${cardFmt.toUpperCase()}`, short: "Download", run: scorecard[cardFmt], testid: cardFmt === "pdf" ? "export-scorecard" : cardFmt === "zip" ? "export-scorecard-zip" : "export-scorecard-svg", off: off() },
+      note: cardEach ? (cardFmt === "zip" ? "An SVG for each layout." : "A page for each layout.") : undefined
     },
     {
       id: "picture", name: "3D picture", icon: ImageIcon, help: "picture-3d",

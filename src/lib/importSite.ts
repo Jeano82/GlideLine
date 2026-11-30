@@ -139,9 +139,9 @@ export type ImportOptions = {
   /** Waited for once every source is in, before they're sorted out against each other (the one
    * long piece of work on the page's own thread): whoever is drawing meanwhile says when. */
   beforeSort?: () => Promise<void>;
-  /** Waited for before a short piece of work on the page's own thread (a survey tile's points
-   * taken in): resolves when nothing on the screen is moving. */
-  calm?: () => Promise<void>;
+  /** Waited for before a short piece of work on the page's own thread (survey tiles' points taken
+   * in): resolves when nothing on the screen is moving, with how many milliseconds it may take. */
+  calm?: () => Promise<number | void>;
   /** Stops it: every download, at once (the import then rejects with an AbortError). */
   signal?: AbortSignal;
   /** (older callers) What it is doing, and how far along all of it is (`fraction`). */

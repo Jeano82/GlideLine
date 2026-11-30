@@ -20,6 +20,13 @@ export type RecordOptions = {
    * its frames being recorded. */
   onHole?: (holeId: string, i: number, count: number, stage: "sharpening" | "recording") => void;
   signal?: AbortSignal;
+  /** The encoder in use stopped taking frames and the video starts again with the browser's own:
+   * `why` says so, for the person waiting; `details`, what happened, to copy and send. */
+  onRetry?: (why: string, details: () => Promise<string>) => void;
+  /** The ground the video shows, for the details ("Course", "Painted", "Photo"). */
+  groundName?: string;
+  /** The graphics card, as the browser names it (for the details of a failure). */
+  gpu?: string;
 };
 
 export type FlyoverVideo = { blob: Blob; mime: string; ext: "mp4" | "webm"; codec: string; frames: number; seconds: number };
@@ -38,6 +45,40 @@ export interface FlightFrames {
 }
 
 const abortError = () => new DOMException("The recording was cancelled.", "AbortError");
+
+/** How long an encoder may go without taking a frame before it's taken to have stopped (a
+ * graphics card's encoder that hangs: no error, it just never takes the next frame). */
+export const STALL_MS = 12_000;
+/** An encoder that stopped taking frames: which one, and at which frame. */
+export class EncoderStall extends Error {
+  constructor(public codec: string, public software: boolean, public frame: number) {
+    super(`The video encoder (${codec}) stopped taking frames at frame ${frame + 1}.`);
+    this.name = "EncoderStall";
+  }
+}
+/** A video that couldn't be made because its encoders stopped: `details` to copy and send. */
+export class VideoFailed extends Error {
+  constructor(message: string, public details: () => Promise<string>) {
+    super(message);
+    this.name = "VideoFailed";
+  }
+}
+/** What the browser can encode here: each codec on the graphics card and in the browser itself. */
+const encoderSupport = async (width: number, height: number, fps: number) => {
+  const out: string[] = [];
+  for (const [name, codec] of [["H.264", avcCodec(width, height, fps, "high")], ["VP9", vp9Codec(width, height, fps)], ["VP8", "vp8"]] as const) {
+    const ways: string[] = [];
+    for (const [way, hw] of [["graphics card", "prefer-hardware"], ["browser", "prefer-software"]] as const) {
+      try {
+        if ((await VideoEncoder.isConfigSupported({ codec, width, height, bitrate: videoBitrate(width, height, fps), framerate: fps, hardwareAcceleration: hw })).supported) ways.push(way);
+      } catch { /* not this one */ }
+    }
+    out.push(`${name}: ${ways.join(", ") || "none"}`);
+  }
+  return out.join("; ");
+};
+/** A codec as people know it. */
+const codecName = (codec: string) => (codec.startsWith("avc1") ? "H.264" : codec.startsWith("vp09") ? "VP9" : codec === "vp8" ? "VP8" : codec);
 
 /** Lets the page breathe between frames (a message, not a timer: timers slow to a crawl in a
  * background tab). */
@@ -89,19 +130,24 @@ type Sink = {
   close(): void;
 };
 
-/** WebCodecs: H.264 in an MP4 if the browser has an encoder for it, else VP9 or VP8 in a WebM. */
-async function webCodecsSink(width: number, height: number, fps: number): Promise<Sink | null> {
+/** WebCodecs: H.264 in an MP4 if the browser has an encoder for it, else VP9 or VP8 in a WebM.
+ * `software`: only the browser's own encoders (VP9 or VP8 in a WebM), not the graphics card's (on
+ * Windows, Chrome's H.264 is the graphics card's alone). An encoder that takes no frame for
+ * STALL_MS throws EncoderStall instead of waiting for ever. */
+async function webCodecsSink(width: number, height: number, fps: number, software = false): Promise<Sink | null> {
   if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return null;
   const bitrate = videoBitrate(width, height, fps);
   const tries: { codec: string; mp4: boolean }[] = [
-    { codec: avcCodec(width, height, fps, "high"), mp4: true },
-    { codec: avcCodec(width, height, fps, "main"), mp4: true },
-    { codec: avcCodec(width, height, fps, "baseline"), mp4: true },
+    ...(software ? [] : [
+      { codec: avcCodec(width, height, fps, "high"), mp4: true },
+      { codec: avcCodec(width, height, fps, "main"), mp4: true },
+      { codec: avcCodec(width, height, fps, "baseline"), mp4: true }
+    ]),
     { codec: vp9Codec(width, height, fps), mp4: false },
     { codec: "vp8", mp4: false }
   ];
   for (const t of tries) {
-    const config: VideoEncoderConfig = { codec: t.codec, width, height, bitrate, framerate: fps, latencyMode: "quality", ...(t.mp4 ? { avc: { format: "avc" as const } } : {}) };
+    const config: VideoEncoderConfig = { codec: t.codec, width, height, bitrate, framerate: fps, latencyMode: "quality", ...(t.mp4 ? { avc: { format: "avc" as const } } : {}), ...(software ? { hardwareAcceleration: "prefer-software" as const } : {}) };
     let supported = false;
     try {
       supported = !!(await VideoEncoder.isConfigSupported(config)).supported;
@@ -115,10 +161,13 @@ async function webCodecsSink(width: number, height: number, fps: number): Promis
       ? new Mp4Muxer({ target: new Mp4Target({ onData }), video: { codec: "avc", width, height, frameRate: fps }, fastStart: false })
       : new WebmMuxer({ target: new WebmTarget({ onData }), video: { codec: t.codec === "vp8" ? "V_VP8" : "V_VP9", width, height, frameRate: fps } });
     let failure: Error | null = null;
+    // (when the encoder last took or gave back a frame)
+    let alive = performance.now();
     const encoder = new VideoEncoder({
-      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      output: (chunk, meta) => { alive = performance.now(); muxer.addVideoChunk(chunk, meta); },
       error: e => { failure = e instanceof Error ? e : new Error(String(e)); }
     });
+    encoder.addEventListener("dequeue", () => { alive = performance.now(); });
     encoder.configure(config);
     const frameUs = 1e6 / fps;
     const mime = t.mp4 ? "video/mp4" : "video/webm";
@@ -126,7 +175,8 @@ async function webCodecsSink(width: number, height: number, fps: number): Promis
       codec: t.codec,
       async add(canvas, index, keyFrame) {
         if (failure) throw failure;
-        // Don't run ahead of the encoder
+        // Don't run ahead of the encoder; one that takes nothing for STALL_MS has stopped
+        if (encoder.encodeQueueSize <= 4) alive = performance.now();
         while (encoder.encodeQueueSize > 4) {
           await new Promise<void>(resolve => {
             const done = () => resolve();
@@ -134,6 +184,7 @@ async function webCodecsSink(width: number, height: number, fps: number): Promis
             setTimeout(done, 50);
           });
           if (failure) throw failure;
+          if (performance.now() - alive > STALL_MS) throw new EncoderStall(t.codec, software, index);
         }
         const frame = new VideoFrame(canvas, { timestamp: Math.round(index * frameUs), duration: Math.round(frameUs) });
         try {
@@ -143,7 +194,9 @@ async function webCodecsSink(width: number, height: number, fps: number): Promis
         }
       },
       async finish() {
-        await encoder.flush();
+        // (the last frames out; an encoder that never gives them back has stopped)
+        let late: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([encoder.flush(), new Promise<never>((_, no) => { late = setTimeout(() => no(new EncoderStall(t.codec, software, -1)), STALL_MS * 2); })]).finally(() => clearTimeout(late));
         if (failure) throw failure;
         encoder.close();
         muxer.finalize();
@@ -242,40 +295,80 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
     const image = g.createImageData(width, height);
     sink = (await webCodecsSink(width, height, fps)) ?? recorderSink(canvas, width, height, fps);
     if (!sink) throw new Error("This browser can't make videos. Try a recent Chrome or Edge on a computer.");
-    let info: FrameInfo | null = null;
-    let breath = performance.now();
-    let ready = -1;
-    for (let i = 0; i < plan.length; i++) {
-      if (opts.signal?.aborted) throw abortError();
-      const f = plan[i];
-      if (f.hole !== ready) {
-        const id = holes[f.hole].id;
-        await sink.pause?.();
-        opts.onHole?.(id, f.hole, holes.length, "sharpening");
-        await src.prepare?.(id);
-        opts.onHole?.(id, f.hole, holes.length, "recording");
-        sink.resume?.();
-        ready = f.hole;
+    /** Every frame, into `out`, then the file. */
+    const frames = async (out: Sink): Promise<FlyoverVideo> => {
+      let info: FrameInfo | null = null;
+      let breath = performance.now();
+      let ready = -1;
+      for (let i = 0; i < plan.length; i++) {
         if (opts.signal?.aborted) throw abortError();
+        const f = plan[i];
+        if (f.hole !== ready) {
+          const id = holes[f.hole].id;
+          await out.pause?.();
+          opts.onHole?.(id, f.hole, holes.length, "sharpening");
+          await src.prepare?.(id);
+          opts.onHole?.(id, f.hole, holes.length, "recording");
+          out.resume?.();
+          ready = f.hole;
+          if (opts.signal?.aborted) throw abortError();
+        }
+        if (out.behind?.(i) && !f.cut) continue;
+        if (f.render) {
+          info = src.draw(holes[f.hole].id, f.t, image.data);
+          g.putImageData(image, 0, 0);
+          drawOverlay(g, width, height, titles[f.hole], f.title, info, doc);
+        }
+        await out.add(canvas, i, f.cut || i % (fps * 2) === 0);
+        opts.onProgress?.((i + 1) / plan.length);
+        if (performance.now() - breath > 30) {
+          await breathe();
+          breath = performance.now();
+        }
       }
-      if (sink.behind?.(i) && !f.cut) continue;
-      if (f.render) {
-        info = src.draw(holes[f.hole].id, f.t, image.data);
-        g.putImageData(image, 0, 0);
-        drawOverlay(g, width, height, titles[f.hole], f.title, info, doc);
-      }
-      await sink.add(canvas, i, f.cut || i % (fps * 2) === 0);
-      opts.onProgress?.((i + 1) / plan.length);
-      if (performance.now() - breath > 30) {
-        await breathe();
-        breath = performance.now();
+      if (opts.signal?.aborted) throw abortError();
+      const file = await out.finish();
+      return { ...file, codec: out.codec, frames: plan.length, seconds: plan.length / fps };
+    };
+
+    // (an encoder that stops: the video once more with the browser's own; that one too: said)
+    const tried: EncoderStall[] = [];
+    for (;;) {
+      try {
+        return await frames(sink);
+      } catch (err) {
+        if (!(err instanceof EncoderStall)) throw err;
+        tried.push(err);
+        sink.close();
+        const next = err.software ? null : await webCodecsSink(width, height, fps, true);
+        // (what happened, in plain lines, to copy and send; asked for only when wanted)
+        const stalls = [...tried];
+        const details = async () => [
+          "GlideLine Studio flyover video",
+          ...stalls.map(e => `Stopped: ${codecName(e.codec)} (${e.codec}) on the ${e.software ? "browser's own encoder" : "graphics card's encoder"}, ${e.frame >= 0 ? `at frame ${e.frame + 1} of ${plan.length}` : "at the end"}`),
+          next ? `Then: ${codecName(next.codec)} (${next.codec}) on the browser's own encoder` : "Then: no other encoder to try",
+          `Video: ${width} x ${height}, ${fps} fps, ${holes.length} hole${holes.length === 1 ? "" : "s"}, ${plan.length} frames${opts.groundName ? `, ground ${opts.groundName}` : ""}`,
+          `Graphics: ${opts.gpu ?? "unknown"}`,
+          `Encoders here: ${await encoderSupport(width, height, fps).catch(() => "unknown")}`,
+          `Browser: ${navigator.userAgent}`,
+          `App: ${location.host} ${(document.querySelector('script[src*="/assets/index-"]') as HTMLScriptElement | null)?.src.split("/").pop() ?? ""}`,
+          `When: ${new Date().toISOString()}`
+        ].join("\n");
+        void details().then(d => console.error(`Flyover video: the encoder stopped taking frames\n${d}`));
+        const at = err.frame >= 0 ? `at frame ${err.frame + 1} of ${plan.length}` : "at the end";
+        if (!next) {
+          const first = tried[0];
+          throw new VideoFailed(tried.length > 1
+            ? `The video couldn't be made: the graphics card's video encoder (${codecName(first.codec)}) stopped taking frames ${first.frame >= 0 ? `at frame ${first.frame + 1}` : "at the end"}, and so did the browser's own (${codecName(err.codec)}) ${at}. Updating the graphics driver may fix it. Copy details puts what happened on the clipboard, to send to us.`
+            : `The video couldn't be made: the video encoder (${codecName(err.codec)}) stopped taking frames ${at}, and this browser has no other. Updating the graphics driver may fix it. Copy details puts what happened on the clipboard, to send to us.`, details);
+        }
+        sink = next;
+        opts.onRetry?.(`The graphics card's video encoder (${codecName(err.codec)}) stopped ${at}, so the video is being made again with the browser's own encoder, as a WebM file.`, details);
       }
     }
-    if (opts.signal?.aborted) throw abortError();
-    const out = await sink.finish();
-    return { ...out, codec: sink.codec, frames: plan.length, seconds: plan.length / fps };
   } finally {
     sink?.close();
     src.dispose();
   }
+
 }

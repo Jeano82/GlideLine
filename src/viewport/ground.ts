@@ -57,11 +57,15 @@ export class Ground {
     return heightAt(doc.heights, doc.gridSize, x, y);
   }
 
+  /** Whether the last update changed the ground's shape (its heights or its extent): what the
+   * sun's shadows fall on and are cast by. Its paint, photo and lines drawn on it are not. */
+  shaped = false;
   /** Rebuilds what changed. Returns true when anything did. */
   update(doc: ViewDoc) {
     this.lastDoc = doc;
     const bg = doc.background;
     let changed = false;
+    this.shaped = false;
     const key = JSON.stringify([doc.canvas, doc.gridSize, bg.rect, !!bg.url, doc.showGrid]);
     if (this.bgOpacity !== bg.opacity) {
       this.bgOpacity = bg.opacity;
@@ -81,11 +85,11 @@ export class Ground {
       this.key = key;
       this.rebuild(doc);
       this.heightsRef = doc.heights;
-      changed = true;
+      changed = this.shaped = true;
     } else if (this.heightsRef !== doc.heights) {
       this.heightsRef = doc.heights;
       this.reshape(doc);
-      changed = true;
+      changed = this.shaped = true;
     }
     if (bg.url !== this.photoUrl) {
       this.photoUrl = bg.url;

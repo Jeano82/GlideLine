@@ -6,7 +6,7 @@ import { AREA_KINDS, CIRCLE_ONE_FT, FIELD_KINDS, FT_PER_M, LINE_KINDS, TEE_LEVEL
 import { fieldKindOf } from "./fields";
 import type { AreaItem, BasketItem, CourseDoc, CourseItem, LineItem, MapStyle, P, SignLook, SignPart, SignSpot, TeeLevel, Units } from "../types";
 import { renderFieldGuide, renderOpenView, renderTrailhead } from "./signLooks";
-import { activeLayout, belongsTo, fairwayOutline, holeBaskets, holeTees, linePath, obFor, obPieces, throwLine, taglineOf, titleFontOf } from "./course";
+import { activeLayout, otherTeesAs, lengthsFrom, TEE_FADE, withLines, belongsTo, fairwayOutline, holeBaskets, holeTees, linePath, obFor, obPieces, throwLine, taglineOf, titleFontOf } from "./course";
 import { boundsOf, dist, distanceToPath, pathLength, pointAlong, pointInPolygon, rotatePoint, smoothPath } from "./geom";
 import { holeStats, isOutOfPlay, playedHoles, type HoleStats } from "./holeStats";
 import { keepsCase, markingsInView, northArrow, palette, renderMapLayers, scaleBar, titleStack, wrapSvg, type MapView, teeLevelOf } from "./mapSvg";
@@ -164,6 +164,15 @@ export const signOf = (doc: Pick<CourseDoc, "style" | "holes">, holeId: string) 
   return {
     others: h.others ?? g.others ?? "faded",
     fade: h.fade ?? g.fade ?? 0.3,
+    /** The tees the sign's layout doesn't play: shown, faded or left out. */
+    otherTees: h.otherTees ?? g.otherTees ?? "shown",
+    teeFade: h.teeFade ?? g.teeFade ?? TEE_FADE,
+    teePads: h.teePads ?? g.teePads ?? true,
+    /** Only these tee colors (none: as the rest says); a hole's own empty list: not picked. */
+    teeColors: h.teeColors ?? g.teeColors,
+    allLengths: h.allLengths ?? g.allLengths ?? false,
+    /** Its own throw lines: the hole's, else every sign's (unset: the course map's). */
+    lines: h.lines ?? g.lines,
     show,
     // (the small course map is gone from signs, too rough to be of use: the green in its place)
     spot: (() => { const s = h.spot ?? g.spot ?? ((h.show?.courseMap ?? g.show?.courseMap) === false ? "none" : "green"); return (s === "courseMap" ? "green" : s) as SignSpot; })(),
@@ -222,6 +231,10 @@ export const signMapDoc = (doc: CourseDoc, holeId: string): CourseDoc => {
 export const renderTeeSign = (doc: CourseDoc, holeId: string, size: SignSize, opts: SignArt) => {
   const hole = doc.holes.find(h => h.id === holeId);
   if (!hole) return null;
+  // (the tees the sign's layout doesn't play: as its settings say, on its map and in its lengths)
+  const sg = signOf(doc, holeId);
+  if (sg.lines) doc = { ...doc, style: withLines(doc.style, sg.lines) };
+  doc = otherTeesAs(doc, activeLayout(doc), { mode: sg.otherTees, fade: sg.teeFade, pads: sg.teePads, colors: sg.teeColors, allLengths: sg.allLengths });
   // (the hole sheets keep their own page)
   const look = signOf(doc, holeId).look;
   if (!isSheet(size)) {
@@ -275,9 +288,11 @@ export const renderTeeSign = (doc: CourseDoc, holeId: string, size: SignSize, op
   const basket = holeBaskets(doc, holeId).find(b => b.position === layout?.pin) ?? holeBaskets(doc, holeId)[0];
   const rowsX = W - m;
   at = parts.length;
-  if (show("lengths")) tees.forEach((t, i) => {
-    const len = basket ? holeStats(doc, hole, { id: "sign", name: "", tee: t.level, pin: basket.position }).length : 0;
-    const y = header.h * 0.4 + i * 17 * ts * (tees.length > 3 ? 0.75 : 1);
+  // (every tee's, where the sign keeps them though it leaves some pads out)
+  const listed = holeTees(lengthsFrom(doc), holeId);
+  if (show("lengths")) listed.forEach((t, i) => {
+    const len = basket ? holeStats(lengthsFrom(doc), hole, { id: "sign", name: "", tee: t.level, pin: basket.position }).length : 0;
+    const y = header.h * 0.4 + i * 17 * ts * (listed.length > 3 ? 0.75 : 1);
     const L = teeLevelOf(doc.style, t.level);
     parts.push(`<rect x="${n(rowsX - 150 * ts)}" y="${n(y - 7 * ts)}" width="${n(150 * ts)}" height="${n(14 * ts)}" rx="${n(7 * ts)}" fill="${L.color}"/>`);
     parts.push(`<text${fitAttr(75 * ts)} x="${n(rowsX - 142 * ts)}" y="${n(y)}" dominant-baseline="central" font-family="${F}" font-weight="700" font-size="${n(10 * ts)}" fill="${L.ink}">${esc(teeName(doc, t.level).toUpperCase())}</text>`);
@@ -635,9 +650,9 @@ const renderWideSign = (doc: CourseDoc, holeId: string, size: SignSize, opts: Si
   // whole course with this hole picked out; which hole of how many
   const mx = 30 * u, cw = col.w - 2 * mx, cx = col.w / 2;
   const soft = card.soft;
-  const lens = tees.map(t => {
+  const lens = holeTees(lengthsFrom(doc), holeId).map(t => {
     const basket = doc.items.find(i => i.id === st.basketId && i.type === "basket") as BasketItem | undefined;
-    return { t, len: t.id === mainTee?.id ? st.length : basket ? holeStats(doc, hole, { id: "x", name: "", tee: t.level, pin: basket.position }).length : 0 };
+    return { t, len: t.id === mainTee?.id ? st.length : basket ? holeStats(lengthsFrom(doc), hole, { id: "x", name: "", tee: t.level, pin: basket.position }).length : 0 };
   });
   const big = (ft: number) => `${Math.round(doc.units === "m" ? ft / FT_PER_M : ft).toLocaleString()} ${doc.units === "m" ? "M" : "FT"}`;
   // Header band: the course's name

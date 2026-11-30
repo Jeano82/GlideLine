@@ -10,7 +10,7 @@ import { courseIssues, courseStats, courseTotals, levelsOnCourse, openIssues, pl
 import { fmtArea, fmtDist, fmtElev, toUnits } from "../lib/units";
 import { addLayoutTees, pickLayout, select, uncutTrees } from "../state/actions";
 import { toast } from "../state/toast";
-import { changeDoc, useCourse, useEditor, type Step } from "../state/course";
+import { changeDoc, useCheckedDoc, useCourse, useEditor, type Step } from "../state/course";
 import { SHOW_EVENT, askOpen } from "./showSetting";
 import type { CourseDoc, Layout, PinPosition, TeeLevel } from "../types";
 import { refreshOsm, useOsm } from "../state/osm";
@@ -558,7 +558,7 @@ const SEVERITY: Record<SafetyIssue["level"], number> = { danger: 0, warning: 1, 
 
 /** Each hole's worst open check (a problem or a warning; heads-ups don't count), with what it says. */
 function useHoleChecks() {
-  const doc = useCourse(s => s.doc);
+  const doc = useCheckedDoc();
   return useMemo(() => {
     const worst = new Map<string, SafetyIssue>();
     for (const i of openIssues(doc, courseIssues(doc)).open) {
@@ -583,8 +583,10 @@ const gapOptions = (units: CourseDoc["units"]) => [{ value: 0, label: "Auto" }, 
  * safe distance between holes. */
 export function ReviewStep() {
   const doc = useCourse(s => s.doc);
-  const all = courseIssues(doc);
-  const { open, ignored } = openIssues(doc, all);
+  // (as the problems count and the map show them: while something is dragged, as it was)
+  const checked = useCheckedDoc();
+  const all = courseIssues(checked);
+  const { open, ignored } = openIssues(checked, all);
   // (the worst first)
   const issues = [...open].sort((a, b) => SEVERITY[a.level] - SEVERITY[b.level]);
   const ignore = (id: string, off: boolean) =>
@@ -673,7 +675,7 @@ export function StepContent({ onFindSite }: { onFindSite: () => void }) {
 /** The checks found on the course, as a count to open them by: red for a problem, amber for a
  * warning, plain when there are only heads-ups, green when there's nothing. */
 export function ProblemsCount({ full }: { full?: boolean }) {
-  const doc = useCourse(s => s.doc);
+  const doc = useCheckedDoc();
   const open = useEditor(e => e.problemsOpen);
   const found = useMemo(() => openIssues(doc, courseIssues(doc)).open, [doc]);
   const n = found.length;

@@ -6,7 +6,7 @@
 import { fitAttr, capAttr } from "./fitText";
 import { FT_PER_M } from "../constants";
 import type { CourseDoc, PinPosition, TeeLevel, Units } from "../types";
-import { activeLayout, holeBaskets, holeTees, taglineOf, throwLine } from "./course";
+import { activeLayout, otherTeesAs, holeBaskets, holeTees, taglineOf, throwLine } from "./course";
 import { dist, rotatePoint } from "./geom";
 import { holeStats } from "./holeStats";
 import { markingsInView, northArrow, palette, scaleBar, wrapSvg, teeLevelOf } from "./mapSvg";
@@ -84,6 +84,8 @@ export const renderHolePage = (doc: CourseDoc, holeId: string, size: HolePageSiz
   const { header: DARK, paper: PAPER, ink: INK, soft: SOFT, head: HEAD, body: BODY, accent: ACCENT } = cardStyle(doc);
   const hole = doc.holes.find(h => h.id === holeId);
   if (!hole) return null;
+  // (the tees the page's layout doesn't play: as the pages' settings say)
+  doc = otherTeesAs(doc, activeLayout(doc), hole.page?.otherTees ?? doc.style.holePage?.otherTees, hole.page?.teeFade ?? doc.style.holePage?.teeFade, hole.page?.teePads ?? doc.style.holePage?.teePads);
   const page = HOLE_PAGES[size];
   const W = page.w * 72, H = page.h * 72;
   const u = Math.min(W, H) / 612;

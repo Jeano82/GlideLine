@@ -424,7 +424,7 @@ test("named tees from a file: the park found and brought in first, then a layout
   const signs = page.getByTestId("export-thing-signs");
   if (!(await signs.getAttribute("data-open"))) await signs.getByRole("button").first().click();
   await signs.getByTestId("sign-pick").getByRole("radio", { name: "1", exact: true }).click();
-  await signs.getByTestId("sign-layout").getByRole("radio", { name: "All 3" }).click();
+  await signs.getByTestId("sign-layout").getByRole("button", { name: "All 3" }).click();
   await signs.getByTestId("sign-size").getByRole("radio", { name: "Letter" }).click();
   await signs.getByRole("radio", { name: "Pictures (ZIP)", exact: true }).click();
   await expect(page.getByTestId("export-signs-zip")).toContainText("Download 3 sign pictures");
@@ -435,7 +435,18 @@ test("named tees from a file: the park found and brought in first, then a layout
   plainExpect(short).toContain("SHORT LAYOUT");
   plainExpect(short).toContain(">JR.<");
   plainExpect(short).not.toContain(">GOLD<");
-  // (picking one layout again: the course's own, as the holes column picks it)
-  await signs.getByTestId("sign-layout").getByRole("radio", { name: "Jr." }).click();
+  // (from All, one layout: just it, and the course's own, as the holes column picks it)
+  await signs.getByTestId("sign-layout").getByRole("button", { name: "Jr." }).click();
   await expect.poll(async () => { const d = await course(page); return d.layouts.find((l: any) => l.id === d.activeLayout)?.name; }).toBe("Jr.");
+  // (two of the three, with the other tees left out: each sign only its own tee)
+  await signs.getByTestId("sign-layout").getByRole("button", { name: "Short" }).click();
+  await expect(page.getByTestId("export-signs-zip")).toContainText("Download 2 sign pictures");
+  await signs.getByRole("radiogroup", { name: "Other tees" }).getByRole("radio", { name: "Hidden" }).click();
+  plainExpect((await course(page)).style.sign.otherTees).toBe("hidden");
+  const [two] = await Promise.all([page.waitForEvent("download", { timeout: 240_000 }), page.getByTestId("export-signs-zip").click()]);
+  const zip2 = await JSZip.loadAsync(readFileSync((await two.path())!));
+  plainExpect(Object.keys(zip2.files).filter(n => !n.endsWith("/")).sort()).toEqual(["jr/hole-01.png", "jr/hole-01.svg", "short/hole-01.png", "short/hole-01.svg"]);
+  const short2 = await zip2.file("short/hole-01.svg")!.async("string");
+  plainExpect(short2).toContain("SHORT LAYOUT");
+  plainExpect(short2).not.toContain(">JR.<");
 });

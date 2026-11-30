@@ -13,7 +13,7 @@ import { latitudeOf, sunFromOf } from "./mapLook";
 import { AMENITY_KINDS, AREA_KINDS, CIRCLE_ONE_FT, FIELD_KINDS, FT_PER_M, LINE_KINDS, STRUCTURE_KINDS, STRUCTURE_ORDER, TEE_LEVELS, TEE_ORDER } from "../constants";
 import type { AmenityItem, AreaItem, BasketItem, CourseDoc, DropZoneItem, LabelItem, LidarTree, LineItem, LineStyle, MandoItem, MapStyle, MapTheme, P, PageElementId, PageElementStyle, PaperSize, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem } from "../types";
 import { cacheDelete, cacheGet, cacheSet } from "./storage";
-import { mapLayoutOf, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE } from "./course";
+import { mapLayoutOf, otherTeesAs, TEE_FADE, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE } from "./course";
 import { boundsOf, densify, dist, nearestOnSegment, offsetPath, pathLength, pointAlong, pointInPolygon, polygonArea, rectCorners, rotatePoint, smoothPath, subPath } from "./geom";
 import { courseTotals, holeStats, isOb, isOutOfPlay, playsOf, type HoleStats } from "./holeStats";
 import { forestCanvas, forestCanvasAsync, letGoOf, paintedFrom, paintedLine, paintsAgain, paintsFromPhoto, treesOverOf, type CanopyGrid } from "./forest";
@@ -218,6 +218,8 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
   const theme = s.theme;
   const photo = theme === "satellite" && !!doc.background;
   const forest = theme === "forest";
+  // (the tees the main layout doesn't play, when faded: how much they show; their pads and lines)
+  const teeFade = s.otherTees === "faded" ? (s.otherTeeFade ?? TEE_FADE) : 1;
 
   // --- Patterns and filters
   const hatch = (id: string, color: string, gap: number, width: number, angle = 45) =>
@@ -961,6 +963,7 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
       for (const { tee, played } of others) {
         const ls = lineStyleOf(s, tee.level, false);
         if (ls.hidden || tee.noLine) continue;
+        const oT = o * teeFade;
         // (as plotted, to see where it gets onto a line already drawn: one of its own all the way is swept as the main line is)
         const own = smoothPath(played, 10);
         const ownLen = pathLength(own), step = Math.max(px(2), 0.5);
@@ -1013,8 +1016,8 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
           };
           const drawBeside = (path: P[]) => {
             drawnLines.push({ own: `dist:${st.holeId}:${tee.id}`, path, half: W2 / 2, arrow: laneHead > 0 });
-            drawLine(path, { ...ls, arrow: laneHead > 0 }, false, o, basket, false, true);
-            if (ls.distance && s.distances && !(focus && st.holeId !== focus)) ownDistances.push({ id: `dist:${st.holeId}:${tee.id}`, path, text: `${fmtDist(pathLength(played), doc.units, false)}${doc.units === "ft" ? "'" : " m"}`, color: ls.color, o });
+            drawLine(path, { ...ls, arrow: laneHead > 0 }, false, oT, basket, false, true);
+            if (ls.distance && s.distances && !(focus && st.holeId !== focus)) ownDistances.push({ id: `dist:${st.holeId}:${tee.id}`, path, text: `${fmtDist(pathLength(played), doc.units, false)}${doc.units === "ft" ? "'" : " m"}`, color: ls.color, o: oT });
             laid.push(fills.splice(from));
           };
           let lane: ReturnType<typeof laneOn> | null = null, side = 1;
@@ -1081,16 +1084,16 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
         // (the main line: from where its middle goes under that line's edge, so none of it runs on beside
         // it as a rim; a dashed line onto another tee's: from where the two touch, so no dash lies on a dash)
         if (!alone && !classicLook && onto >= 0 && trunks[onto]) along = lessHidden(along, onto === 0 && !mainTee?.noLine ? widths[0] / 2 : ls.dash !== "solid" ? (widths[onto] + W2) / 2 : Math.max((widths[onto] - W2) / 2, W2 * 0.5), trunks[onto]);
-        if (alone) drawLine(along, ls, false, o, basket, true);
+        if (alone) drawLine(along, ls, false, oT, basket, true);
         else if (look === "classic" && !s.lineStyles?.[tee.level] && s.linesMeet !== "alongside" && weight === 1) {
           const c = TEE_LEVELS[tee.level].color === "#f8fafc" ? "#eef0f2" : TEE_LEVELS[tee.level].color;
-          (o < 1 ? fills : unders).push(`<path d="${pathD(along)}" fill="none" stroke="${pal.lineCasing}" stroke-width="${n(px(3.8))}" stroke-linecap="round" stroke-linejoin="round" opacity="${o}"/>`);
-          fills.push(`<path d="${pathD(along)}" fill="none" stroke="${c}" stroke-width="${n(px(2))}" stroke-linecap="round" stroke-linejoin="round" opacity="${o}"/>`);
-        } else drawLine(along, joined, false, o, basket);
+          (oT < 1 ? fills : unders).push(`<path d="${pathD(along)}" fill="none" stroke="${pal.lineCasing}" stroke-width="${n(px(3.8))}" stroke-linecap="round" stroke-linejoin="round" opacity="${oT}"/>`);
+          fills.push(`<path d="${pathD(along)}" fill="none" stroke="${c}" stroke-width="${n(px(2))}" stroke-linecap="round" stroke-linejoin="round" opacity="${oT}"/>`);
+        } else drawLine(along, joined, false, oT, basket);
         // (the painted looks: a line that joins another lies under it, so its end never sits on that one)
         if (!classicLook) laid.push(fills.splice(from));
         // (its own length, where the map shows lengths: as the signs give it)
-        if (ls.distance && s.distances && !(focus && st.holeId !== focus)) ownDistances.push({ id: `dist:${st.holeId}:${tee.id}`, path: along, text: `${fmtDist(pathLength(played), doc.units, false)}${doc.units === "ft" ? "'" : " m"}`, color: ls.color, o });
+        if (ls.distance && s.distances && !(focus && st.holeId !== focus)) ownDistances.push({ id: `dist:${st.holeId}:${tee.id}`, path: along, text: `${fmtDist(pathLength(played), doc.units, false)}${doc.units === "ft" ? "'" : " m"}`, color: ls.color, o: oT });
       }
       // (the last drawn lowest: each lies under the line it joined, the main line over them all)
       for (const l of laid.reverse()) fills.push(...l);
@@ -1408,8 +1411,9 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
 
   // Tees and baskets, then hole numbers
   const mainTees = new Set(layers.stats.map(st => st.teeId));
-  for (const tee of items.filter(i => i.type === "tee") as TeeItem[]) {
-    const o = dim(tee.holeId);
+  // (Tee pads off: none drawn, the played one's neither; its number and line stay)
+  for (const tee of s.teePads === false ? [] : (items.filter(i => i.type === "tee") as TeeItem[])) {
+    const o = dim(tee.holeId) * (mainTees.has(tee.id) ? 1 : teeFade);
     const lvl = TEE_LEVELS[tee.level];
     // The pad at real size when that's big enough to see, else a minimum size
     const len = Math.max(tee.padLength * k, 9 * ts), wid = Math.max(tee.padWidth * k, 4.5 * ts);
@@ -2049,6 +2053,8 @@ export const bestRotation = (doc: CourseDoc) => {
  */
 /** The course map's page, in its frame (see MapStyle.frame): the same on every side. */
 export const renderPoster = (doc: CourseDoc, opts: PosterOptions) => {
+  // (the tees the main layout doesn't play, left out when asked)
+  if (doc.style.otherTees === "hidden") doc = otherTeesAs(doc, mapLayoutOf(doc), "hidden", doc.style.otherTeeFade, doc.style.teePads);
   const out = posterPage(doc, opts);
   const f = doc.style.frame;
   if (!f) return out;
@@ -2201,7 +2207,7 @@ const posterPage = (doc: CourseDoc, opts: PosterOptions) => {
         }
         // Layout chips: name with a rule in the tee color (when there's more than one), then
         // PAR | LENGTH on black; none once the title's Par and length is switched off
-        const chips = te.parLength === false ? [] : doc.layouts.slice(0, 3).map(l => {
+        const chips = te.parLength === false ? [] : drawnLayouts(doc).slice(0, 3).map(l => {
           const ls = doc.holes.map(h => holeStats(doc, h, l)).filter(x => x.complete);
           // (a hole played as two numbers counts twice)
           return { l, par: ls.reduce((t, x) => t + x.par * playsOf(doc, x.holeId), 0), len: ls.reduce((t, x) => t + x.length * playsOf(doc, x.holeId), 0) };
@@ -2392,10 +2398,14 @@ export const scaleBar = (x: number, y: number, pxPerFt: number, ts: number, pal:
   return `<g><rect x="${n(x - 4 * ts)}" y="${n(y - h - 14 * ts)}" width="${n(w + 30 * ts)}" height="${n(h + 18 * ts)}" rx="${n(3 * ts)}" fill="${pal.panel}" fill-opacity="0.85"/>${[0, 1, 2, 3].map(seg).join("")}<rect x="${n(x)}" y="${n(y - h)}" width="${n(w)}" height="${n(h)}" fill="none" stroke="${pal.ink}" stroke-width="${n(0.6 * ts)}"/><text x="${n(x)}" y="${n(y - h - 4 * ts)}" font-family="Inter, Arial, sans-serif" font-size="${n(7.5 * ts)}" font-weight="600" fill="${pal.ink}">0</text><text x="${n(x + w)}" y="${n(y - h - 4 * ts)}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="${n(7.5 * ts)}" font-weight="600" fill="${pal.ink}">${len.toLocaleString()} ${units}</text></g>`;
 };
 
+/** The layouts the course map gives numbers for: every one, or its main one alone when the
+ * other tees are left out (the others' tees aren't there to measure). */
+const drawnLayouts = (doc: CourseDoc) => (doc.style.otherTees === "hidden" ? [mapLayoutOf(doc)] : doc.layouts);
+
 /** The hole table: one row (or column, on a wide page) per hole with par and each layout's length
  * (or the columns asked for: names, par, lengths, elevation). */
 const holeTable = (doc: CourseDoc, stats: HoleStats[], x: number, y: number, w: number, ts: number, pal: Palette, font: string, mode: "vertical" | "horizontal", maxH: number, columns?: PageElementStyle["columns"]) => {
-  const layouts = doc.layouts;
+  const layouts = drawnLayouts(doc);
   const lengths = layouts.map(l => doc.holes.map(h => holeStats(doc, h, l)));
   const rows: string[] = [];
   const fs = 8.5 * ts;

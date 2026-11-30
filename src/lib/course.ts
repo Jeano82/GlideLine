@@ -3,7 +3,7 @@ import { CIRCLE_ONE_FT, DEFAULT_CANVAS, DEFAULT_FAIRWAY_FT, DEFAULT_PAD, LINE_KI
 import type {
   AmenityItem, AmenityKind, AreaItem, AreaKind, BasketItem, CourseDoc, CourseItem, CourseRules, DropZoneItem, Hole, LabelItem,
   Layout, LineItem, LineKind, MandoItem, MapStyle, P, PinPosition, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem
-, RockItem, RockKind, RockStone } from "../types";
+, RockItem, RockKind, RockStone, OtherTees } from "../types";
 import { centroid, corridor, dist, nearestAlong, nearestOnSegment, pathLength, pointAlong, pointInPolygon, smoothClosed, smoothPath, subPath } from "./geom";
 import { landscapeOf } from "./landscapes";
 import { flyoverOf, keysAsTheyFlew } from "./flight";
@@ -553,6 +553,18 @@ export const basketFor = (doc: Pick<CourseDoc, "items">, holeId: string, pin?: P
 };
 
 export const activeLayout = (doc: Pick<CourseDoc, "layouts" | "activeLayout">) => doc.layouts.find(l => l.id === doc.activeLayout) ?? doc.layouts[0];
+/** How much the tees a layout doesn't play show when faded, unless set. */
+export const TEE_FADE = 0.35;
+/** The course as a printout draws it: the tees `layout` doesn't play shown, faded (the drawing
+ * reads `style.otherTees`) or left out (gone from the items, so the map, its framing, the lengths
+ * and the legend all leave them out). `pads` false: no tee pads drawn at all. */
+export const otherTeesAs = (doc: CourseDoc, layout: Layout | undefined, mode: OtherTees | undefined, fade?: number, pads?: boolean): CourseDoc => {
+  const style = { ...doc.style, otherTees: mode === "faded" || mode === "hidden" ? mode : undefined, otherTeeFade: fade, teePads: pads === false ? false : undefined };
+  if (mode !== "hidden") return { ...doc, style };
+  const keep = new Set(doc.holes.map(h => teeFor(doc, h.id, layout?.tee)?.id));
+  const holes = new Set(doc.holes.map(h => h.id));
+  return { ...doc, style, items: doc.items.filter(i => i.type !== "tee" || !i.holeId || !holes.has(i.holeId) || keep.has(i.id)) };
+};
 /** The layout the course map draws as its main line: its own, else the one Design is on. */
 export const mapLayoutOf = (doc: Pick<CourseDoc, "layouts" | "activeLayout" | "style">) => doc.layouts.find(l => l.id === doc.style.mapLayout) ?? activeLayout(doc);
 

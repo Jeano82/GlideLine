@@ -6,7 +6,7 @@ import { AREA_KINDS, CIRCLE_ONE_FT, FIELD_KINDS, FT_PER_M, LINE_KINDS, TEE_LEVEL
 import { fieldKindOf } from "./fields";
 import type { AreaItem, BasketItem, CourseDoc, CourseItem, LineItem, MapStyle, P, SignLook, SignPart, SignSpot, TeeLevel, Units } from "../types";
 import { renderFieldGuide, renderOpenView, renderTrailhead } from "./signLooks";
-import { activeLayout, belongsTo, fairwayOutline, holeBaskets, holeTees, linePath, obFor, obPieces, throwLine, taglineOf, titleFontOf } from "./course";
+import { activeLayout, otherTeesAs, TEE_FADE, belongsTo, fairwayOutline, holeBaskets, holeTees, linePath, obFor, obPieces, throwLine, taglineOf, titleFontOf } from "./course";
 import { boundsOf, dist, distanceToPath, pathLength, pointAlong, pointInPolygon, rotatePoint, smoothPath } from "./geom";
 import { holeStats, isOutOfPlay, playedHoles, type HoleStats } from "./holeStats";
 import { keepsCase, markingsInView, northArrow, palette, renderMapLayers, scaleBar, titleStack, wrapSvg, type MapView, teeLevelOf } from "./mapSvg";
@@ -164,6 +164,10 @@ export const signOf = (doc: Pick<CourseDoc, "style" | "holes">, holeId: string) 
   return {
     others: h.others ?? g.others ?? "faded",
     fade: h.fade ?? g.fade ?? 0.3,
+    /** The tees the sign's layout doesn't play: shown, faded or left out. */
+    otherTees: h.otherTees ?? g.otherTees ?? "shown",
+    teeFade: h.teeFade ?? g.teeFade ?? TEE_FADE,
+    teePads: h.teePads ?? g.teePads ?? true,
     show,
     // (the small course map is gone from signs, too rough to be of use: the green in its place)
     spot: (() => { const s = h.spot ?? g.spot ?? ((h.show?.courseMap ?? g.show?.courseMap) === false ? "none" : "green"); return (s === "courseMap" ? "green" : s) as SignSpot; })(),
@@ -222,6 +226,9 @@ export const signMapDoc = (doc: CourseDoc, holeId: string): CourseDoc => {
 export const renderTeeSign = (doc: CourseDoc, holeId: string, size: SignSize, opts: SignArt) => {
   const hole = doc.holes.find(h => h.id === holeId);
   if (!hole) return null;
+  // (the tees the sign's layout doesn't play: as its settings say, on its map and in its lengths)
+  const sg = signOf(doc, holeId);
+  doc = otherTeesAs(doc, activeLayout(doc), sg.otherTees, sg.teeFade, sg.teePads);
   // (the hole sheets keep their own page)
   const look = signOf(doc, holeId).look;
   if (!isSheet(size)) {

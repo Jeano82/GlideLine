@@ -1,19 +1,18 @@
 // The course map's throw lines, in the Lines tool: how they're drawn (Painted, Trail or Classic),
-// the layout the map shows as its main line (its own, apart from the one Design is on), each tee
-// color's own line (color, line, width, opacity, outline, shadow, arrowhead, its distance, shown or
+// each tee color's own line (color, line, width, opacity, outline, shadow, arrowhead, its distance, shown or
 // hidden), and where another tee's line meets the main one. A computer's side panel and a phone's
 // Lines tool show the same parts.
 import { useState } from "react";
 import { ChevronRight, Eye, EyeOff, RotateCcw } from "lucide-react";
 import { TEE_LEVELS, TEE_ORDER } from "../constants";
 import { mapLayoutOf } from "../lib/course";
-import { EARTH, LINE_CREAM, lineLookOf, lineStyleOf, mainLevelOf, teeColorOf } from "../lib/mapSvg";
+import { EARTH, LINE_CREAM, lineLookOf, lineStyleOf, mainLevelOf } from "../lib/mapSvg";
 import { changeDoc, useCourse } from "../state/course";
 import type { LineStyle, MapStyle, TeeLevel } from "../types";
 import { ColorInput } from "./ColorSwatches";
 import { setStyle, StyleSlider } from "./DesignPanel";
 import { Thumbs } from "./MapLookPanel";
-import { ChipPick, Field, Segmented, Slider, Toggle, useKeepInPlace } from "./ui";
+import { Field, Segmented, Slider, Toggle, useKeepInPlace } from "./ui";
 
 const LOOKS = [
   { id: "painted", label: "Painted", hint: "Earthy colors, soft shadows" },
@@ -70,12 +69,6 @@ export function MapLines() {
     <div className="mt-3" data-testid="map-lines">
       <div className="text-xs touch:text-[13px] text-zinc-400 mb-1.5">Line look</div>
       <Thumbs label="Line look" testid="line-look" cols={3} items={LOOKS.map(l => ({ id: l.id, label: l.label, img: `${base}parts/lines-${l.id}.jpg`, on: look === l.id, pick: () => setStyle({ lineLook: l.id === "classic" ? undefined : l.id }) }))} />
-      {doc.layouts.length > 1 && (
-        <Field label="Main layout" hint="Drawn on top, with the distances. The other tees' lines join it.">
-          <ChipPick label="Main layout" testid="map-layout" value={mapLayout.id} onChange={v => setStyle({ mapLayout: v })}
-            options={doc.layouts.map(l => ({ value: l.id, label: l.name, color: teeColorOf(s, l.tee) }))} />
-        </Field>
-      )}
       {levels.length > 1 && (
         <Field label="Other tees' lines">
           <Segmented label="Other tees' lines" value={s.linesMeet ?? "join"} onChange={v => setStyle({ linesMeet: v === "alongside" ? "alongside" : undefined })}

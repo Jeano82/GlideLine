@@ -23,7 +23,9 @@ type Picks = {
   pageHoles: string;
   pageFormat: SheetFormat;
   pageLayouts: LayoutPicks;
-  cardFormat: "pdf" | "svg";
+  cardFormat: "pdf" | "svg" | "zip";
+  /** The layouts scorecards are made for: every one, the ones picked, or (none) the one worked on. */
+  cardLayouts: LayoutPicks;
   videoHoles: string;
   dataFormat: DataFormat | null;
   set: (patch: Partial<Omit<Picks, "set">>) => void;
@@ -40,6 +42,7 @@ export const useExportPick = create<Picks>(set => ({
   pageFormat: "pdf",
   pageLayouts: [],
   cardFormat: "pdf",
+  cardLayouts: [],
   videoHoles: "all",
   dataFormat: null,
   set: patch => set(patch)

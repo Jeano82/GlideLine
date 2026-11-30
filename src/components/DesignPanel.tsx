@@ -9,10 +9,10 @@ import { AREA_KINDS, TEE_LEVELS } from "../constants";
 import { RESTRICTED } from "../lib/symbols";
 import { MapLookPanel } from "./MapLookPanel";
 import { MapLines } from "./MapLines";
-import { OtherTeesPick } from "./OtherTees";
-import { TEE_FADE } from "../lib/course";
+import { TeePadsPick, ownTees } from "./OtherTees";
+import { TEE_FADE, activeLayout, linesOf, withLines } from "../lib/course";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import type { MapStyle, ReliefLook, SignLook, SignSettings, SignSpot } from "../types";
+import type { LineSettings, MapStyle, ReliefLook, SignLook, SignSettings, SignSpot } from "../types";
 import { Button, ChipPick, chipCls, Field, Fold, HelpLink, OnlyGroup, Section, Segmented, Slider, TextInput, Toggle, WholePanelOnly } from "./ui";
 import { LOOK_LABEL, TREE_LOOKS, kindsOf, regionAt, sharesOf, type TreeLookId } from "../lib/treeMix";
 import { ChangeScope, HolePageLook, OwnHoles, PrintPanel, ScorecardSettings, Sponsors } from "./PrintPanel";
@@ -172,7 +172,7 @@ function TeeSignSettings() {
   // (Reset: the look and these settings back as they start; what was added to the signs, and
   // where their pieces were put, stay; a layout goes with a look, so a look put back starts it over)
   const sg = doc.style.sign;
-  const resetting = !!sg && (sg.look !== undefined || sg.others !== undefined || sg.fade !== undefined || sg.show !== undefined || sg.spot !== undefined || sg.otherTees !== undefined || sg.teeFade !== undefined || sg.teePads !== undefined);
+  const resetting = !!sg && (sg.look !== undefined || sg.others !== undefined || sg.fade !== undefined || sg.show !== undefined || sg.spot !== undefined || sg.otherTees !== undefined || sg.teeFade !== undefined || sg.teePads !== undefined || sg.teeColors !== undefined || sg.allLengths !== undefined || sg.lines !== undefined);
   const reset = forHole
     ? null
     : <button className="text-xs text-orange-300 hover:text-orange-200 flex items-center gap-1 disabled:opacity-40" disabled={!resetting} onClick={() => setStyle({ sign: sg && (sg.extras || sg.layout) ? { extras: sg.extras, layout: sg.look ? undefined : sg.layout } : undefined })} data-testid="sign-reset"><RotateCcw size={12} /> Reset</button>;
@@ -210,10 +210,12 @@ function TeeSignSettings() {
         <Segmented label="Other holes on the sign" value={eff.others} onChange={v => patch({ others: v })} options={[{ value: "faded", label: "Faded" }, { value: "hidden", label: "Hidden" }, { value: "shown", label: "Shown" }]} />
       </Field>
       {eff.others === "faded" && <Slider label="How much they show" min={0.05} max={0.9} step={0.05} value={eff.fade} onChange={v => patch({ fade: v }, false)} onDone={() => useCourse.getState().commit()} format={v => `${Math.round(v * 100)}%`} />}
-      <OtherTeesPick testid="sign-tees" value={eff.otherTees} fade={eff.teeFade} onChange={v => patch({ otherTees: v === "shown" && !forHole ? undefined : v })} onFade={(v, h) => patch({ teeFade: v }, h)} pads={eff.teePads} onPads={v => patch({ teePads: v && !forHole ? undefined : v })} />
+      <TeePadsPick testid="sign-tees" t={{ otherTees: eff.otherTees, teePads: eff.teePads, teeColors: eff.teeColors?.length ? eff.teeColors : undefined, allLengths: eff.allLengths }} fade={eff.teeFade} lengths="Every tee's length" onSet={p => patch(forHole ? ownTees(p) : p)} onFade={(v, h) => patch({ teeFade: v }, h)} />
       <div data-testid="sign-parts">
         {(["throwLine", "distances", "circle"] as const).map(id => <Toggle key={id} label={SIGN_PARTS.find(p => p.id === id)!.label} checked={eff.show(id)} onChange={v => patch({ show: { ...own.show, [id]: v } })} />)}
       </div>
+      {/* (the signs' own lines: as the course map's until one is changed here) */}
+      <PrintLines t="sign" lines={eff.lines} own={!!own.lines} back={forHole ? "Lines as on every sign" : "Lines as on the course map"} throwLines={eff.show("throwLine")} onLines={(l, h) => patch({ lines: l }, h)} />
       {spots.length > 0 && (
         <Field label="Extra panel">
           <ChipPick label="What goes in the extra panel" testid="sign-spot" value={spots.some(o => o.id === eff.spot) ? eff.spot : "green"} onChange={v => patch({ spot: v, show: { ...own.show, courseMap: undefined } })}
@@ -223,6 +225,19 @@ function TeeSignSettings() {
       {forHole && <div className="mt-2"><ApplyToHoles fromId={hole!.id} apply={applyTo} testid="sign-apply" /></div>}
       <OwnHoles t="sign" />
     </Section>
+  );
+}
+
+/** A tee sign's or hole page's own throw lines: the course map's line settings, here for them alone
+ * (for every hole, or with Hole N only the one), and the way back to the course map's. */
+export function PrintLines({ t, lines, own, back, throwLines, onLines }: { t: "sign" | "page"; lines?: LineSettings; own: boolean; back: string; throwLines: boolean; onLines: (l: LineSettings | undefined, history?: boolean) => void }) {
+  const doc = useCourse(c => c.doc);
+  const s = { ...withLines(doc.style, lines), throwLines };
+  return (
+    <>
+      <MapLines s={s} main={activeLayout(doc)?.tee} set={(p, h) => onLines({ ...linesOf(s), ...p } as LineSettings, h)} />
+      {own && s.throwLines && <button className="text-xs text-orange-300 hover:text-orange-200 flex items-center gap-1 mb-2 touch:py-2.5" onClick={() => onLines(undefined)} data-testid={`${t}-lines-reset`}><RotateCcw size={12} /> {back}</button>}
+    </>
   );
 }
 
@@ -294,7 +309,7 @@ export function DesignPanel() {
         <Toggle label="Throw lines" checked={s.throwLines} onChange={v => setStyle({ throwLines: v })} />
         <Toggle label="Distances" checked={s.distances} onChange={v => setStyle({ distances: v })} />
         <Toggle label="Putting circle" checked={s.circle} onChange={v => setStyle({ circle: v })} />
-        <div className="mt-3"><OtherTeesPick forMap testid="map-tees" value={s.otherTees ?? "shown"} fade={s.otherTeeFade ?? TEE_FADE} onChange={v => setStyle({ otherTees: v === "shown" ? undefined : v })} onFade={(v, h) => setStyle({ otherTeeFade: v }, h)} pads={s.teePads !== false} onPads={v => setStyle({ teePads: v ? undefined : false })} /></div>
+        <div className="mt-3"><TeePadsPick forMap testid="map-tees" t={{ otherTees: s.otherTees, teePads: s.teePads, teeColors: s.teeColors, allLengths: s.allLengths }} fade={s.otherTeeFade ?? TEE_FADE} lengths="Every layout's lengths" onSet={p => setStyle(p)} onFade={(v, h) => setStyle({ otherTeeFade: v }, h)} /></div>
         <MapLines />
       </Section>
       <Section title="Amenity marks" help="amenities" testid="amenity-marks">

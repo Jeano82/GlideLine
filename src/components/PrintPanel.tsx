@@ -9,12 +9,13 @@ import { generateId } from "../constants";
 import { HOLE_PAGE_LOOKS } from "../lib/holePage";
 import { byNumber, holeLabel, TEE_FADE } from "../lib/course";
 import { changeDoc, useCourse, useEditor } from "../state/course";
-import type { OtherTees, Sponsor } from "../types";
+import type { LineSettings, Sponsor } from "../types";
 import { ApplyToHoles, HoleChips } from "./ApplyToHoles";
 import { addImage, addText, pictureFrom, textSize } from "./PageEditor";
 import { addExtra, askTyping, drawnNow, holesWithOwn, layersOf, onDrawn, putBack, removeSponsor, setLayerShown, type Layer, type TargetKey } from "./printouts";
 import { Button, Field, Section, Segmented, Slider, TextInput } from "./ui";
-import { OtherTeesPick } from "./OtherTees";
+import { TeePadsPick, ownTees, type TeeSettings } from "./OtherTees";
+import { PrintLines } from "./DesignPanel";
 
 /** Add: text, a picture, a QR code, the hole's sponsors, or one of the sponsors (a row each, its
  * + putting it on this page). */
@@ -223,8 +224,8 @@ export function HolePageLook() {
   // (from a hole: its own page to the holes picked)
   // (the tees the page's layout doesn't play: a hole's own over the course's)
   const own = forHole ? doc.holes.find(h => h.id === holeId)?.page : undefined, all = doc.style.holePage;
-  const tees = own?.otherTees ?? all?.otherTees ?? "shown", teeFade = own?.teeFade ?? all?.teeFade ?? TEE_FADE, pads = own?.teePads ?? all?.teePads ?? true;
-  const setPage = (p: { otherTees?: OtherTees; teeFade?: number; teePads?: boolean }, history = true) =>
+  const teeFade = own?.teeFade ?? all?.teeFade ?? TEE_FADE;
+  const setPage = (p: TeeSettings & { teeFade?: number; lines?: LineSettings }, history = true) =>
     changeDoc(d => (forHole ? { holes: d.holes.map(h => (h.id === holeId ? { ...h, page: { ...h.page, ...p } } : h)) } : { style: { ...d.style, holePage: { ...d.style.holePage, ...p } } }), history);
   const applyTo = (ids: string[]) => changeDoc(d => {
     const from = d.holes.find(h => h.id === holeId)?.page;
@@ -237,7 +238,9 @@ export function HolePageLook() {
         {/* (another look starts every page over, each hole's own changes too) */}
         <Segmented label="Hole page look" value={look} onChange={v => changeDoc(d => ({ style: { ...d.style, holePage: { ...d.style.holePage, look: v === "standard" ? undefined : v, layout: undefined } }, holes: d.holes.map(h => (h.page ? { ...h, page: undefined } : h)) }))} options={HOLE_PAGE_LOOKS.map(l => ({ value: l.id, label: l.label }))} />
       </Field>
-      <OtherTeesPick testid="page-tees" value={tees} fade={teeFade} onChange={v => setPage({ otherTees: v === "shown" && !forHole ? undefined : v })} onFade={(v, h) => setPage({ teeFade: v }, h)} pads={pads} onPads={v => setPage({ teePads: v && !forHole ? undefined : v })} />
+      <TeePadsPick testid="page-tees" t={{ otherTees: own?.otherTees ?? all?.otherTees, teePads: own?.teePads ?? all?.teePads, teeColors: (own?.teeColors ?? all?.teeColors)?.length ? own?.teeColors ?? all?.teeColors : undefined, allLengths: own?.allLengths ?? all?.allLengths }} fade={teeFade} lengths="Every tee's length" onSet={p => setPage(forHole ? ownTees(p) : p)} onFade={(v, h) => setPage({ teeFade: v }, h)} />
+      {/* (the pages' own lines: as the course map's until one is changed here) */}
+      <PrintLines t="page" lines={own?.lines ?? all?.lines} own={!!(forHole ? own?.lines : all?.lines)} back={forHole ? "Lines as on every page" : "Lines as on the course map"} throwLines onLines={(l, h) => setPage({ lines: l }, h)} />
       {forHole && doc.holes.length > 1 && <ApplyToHoles fromId={holeId!} apply={applyTo} testid="page-apply" />}
       <OwnHoles t="page" />
     </Section>

@@ -5,7 +5,7 @@
 import { fitAttr } from "./fitText";
 import { FT_PER_M } from "../constants";
 import type { BasketItem, CourseDoc } from "../types";
-import { holeTees, taglineOf } from "./course";
+import { holeTees, lengthsFrom, taglineOf } from "./course";
 import { dist, rotatePoint } from "./geom";
 import { holeStats, type HoleStats } from "./holeStats";
 import { northArrow, palette, scaleBar, wrapSvg, teeLevelOf } from "./mapSvg";
@@ -18,10 +18,11 @@ type Box = { x: number; y: number; w: number; h: number };
 
 /** Each tee's length to the hole's basket (the main tee's as the hole's own). */
 const teeLengths = (doc: CourseDoc, holeId: string, st: HoleStats) => {
-  const hole = doc.holes.find(h => h.id === holeId)!, tees = holeTees(doc, holeId);
+  // (every tee's, where the sign keeps them though it leaves some pads out)
+  const all = lengthsFrom(doc), hole = doc.holes.find(h => h.id === holeId)!, tees = holeTees(all, holeId);
   const basket = doc.items.find(i => i.id === st.basketId && i.type === "basket") as BasketItem | undefined;
   const main = tees.find(t => t.id === st.teeId) ?? tees[0];
-  return tees.map(t => ({ t, main: t.id === main?.id, len: t.id === main?.id ? st.length : basket ? holeStats(doc, hole, { id: "x", name: "", tee: t.level, pin: basket.position }).length : 0 }));
+  return tees.map(t => ({ t, main: t.id === main?.id, len: t.id === main?.id ? st.length : basket ? holeStats(all, hole, { id: "x", name: "", tee: t.level, pin: basket.position }).length : 0 }));
 };
 
 export const renderTrailhead = (doc: CourseDoc, holeId: string, size: SignSize, opts: SignArt) => {

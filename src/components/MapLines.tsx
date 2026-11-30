@@ -7,10 +7,10 @@ import { ChevronRight, Eye, EyeOff, RotateCcw } from "lucide-react";
 import { TEE_LEVELS, TEE_ORDER } from "../constants";
 import { mapLayoutOf } from "../lib/course";
 import { EARTH, LINE_CREAM, lineLookOf, lineStyleOf, mainLevelOf } from "../lib/mapSvg";
-import { changeDoc, useCourse } from "../state/course";
+import { useCourse } from "../state/course";
 import type { LineStyle, MapStyle, TeeLevel } from "../types";
 import { ColorInput } from "./ColorSwatches";
-import { setStyle, StyleSlider } from "./DesignPanel";
+import { setStyle, StyleSlider, type OnStyle } from "./DesignPanel";
 import { Thumbs } from "./MapLookPanel";
 import { Field, Segmented, Slider, Toggle, useKeepInPlace } from "./ui";
 
@@ -22,14 +22,6 @@ const LOOKS = [
 const DASH_LABEL = { solid: "Solid", dashed: "Dashed", dotted: "Dotted" } as const;
 const commit = () => useCourse.getState().commit();
 
-/** A tee color's own line changed (`history` false: on its way, one undo step at `commit`). */
-const setLine = (level: TeeLevel, patch: Partial<LineStyle>, history = true) =>
-  changeDoc(d => {
-    const own = Object.fromEntries(Object.entries({ ...d.style.lineStyles?.[level], ...patch }).filter(([, v]) => v !== undefined)) as LineStyle;
-    const all = { ...d.style.lineStyles, [level]: own };
-    if (!Object.keys(own).length) delete all[level];
-    return { style: { ...d.style, lineStyles: Object.keys(all).length ? all : undefined } };
-  }, history);
 
 /** The line drawn small, as the map draws it, on a patch of woods. */
 function LineSample({ s, level, main, multi }: { s: MapStyle; level: TeeLevel; main: boolean; multi: boolean }) {
@@ -49,16 +41,25 @@ function LineSample({ s, level, main, multi }: { s: MapStyle; level: TeeLevel; m
   );
 }
 
-export function MapLines() {
+/** `s` and `set`: a tee sign's or hole page's own lines (unset: the course map's); `main`: the
+ * layout whose line is the main one (unset: the map's Main layout). */
+export function MapLines({ s: given, set: setGiven, main }: { s?: MapStyle; set?: OnStyle; main?: TeeLevel } = {}) {
   const doc = useCourse(c => c.doc);
-  const s = doc.style;
+  const s = given ?? doc.style, set: OnStyle = setGiven ?? setStyle;
+  /** A tee color's own line changed (`history` false: on its way, one undo step at `commit`). */
+  const setLine = (level: TeeLevel, patch: Partial<LineStyle>, history = true) => {
+    const own = Object.fromEntries(Object.entries({ ...s.lineStyles?.[level], ...patch }).filter(([, v]) => v !== undefined)) as LineStyle;
+    const all = { ...s.lineStyles, [level]: own };
+    if (!Object.keys(own).length) delete all[level];
+    set({ lineStyles: Object.keys(all).length ? all : undefined }, history);
+  };
   const keep = useKeepInPlace();
   const [open, setOpen] = useState<TeeLevel | null>(null);
   // (the tee colors the course has, back tees first)
   const levels = TEE_ORDER.filter(l => doc.items.some(i => i.type === "tee" && i.level === l));
   if (!s.throwLines || !levels.length) return null;
   // (the main line's color: the map layout's, else the nearest there is, as each hole picks it)
-  const mapLayout = mapLayoutOf(doc), mainLevel = mainLevelOf(levels, mapLayout.tee);
+  const mainLevel = mainLevelOf(levels, main ?? mapLayoutOf(doc).tee);
   const look = lineLookOf(s), base = import.meta.env.BASE_URL;
   // (more than one layout: each one's line in its own tee color, the main one too)
   const multi = doc.layouts.length > 1;
@@ -68,10 +69,10 @@ export function MapLines() {
   return (
     <div className="mt-3" data-testid="map-lines">
       <div className="text-xs touch:text-[13px] text-zinc-400 mb-1.5">Line look</div>
-      <Thumbs label="Line look" testid="line-look" cols={3} items={LOOKS.map(l => ({ id: l.id, label: l.label, img: `${base}parts/lines-${l.id}.jpg`, on: look === l.id, pick: () => setStyle({ lineLook: l.id === "classic" ? undefined : l.id }) }))} />
+      <Thumbs label="Line look" testid="line-look" cols={3} items={LOOKS.map(l => ({ id: l.id, label: l.label, img: `${base}parts/lines-${l.id}.jpg`, on: look === l.id, pick: () => set({ lineLook: l.id === "classic" ? undefined : l.id }) }))} />
       {levels.length > 1 && (
         <Field label="Other tees' lines">
-          <Segmented label="Other tees' lines" value={s.linesMeet ?? "join"} onChange={v => setStyle({ linesMeet: v === "alongside" ? "alongside" : undefined })}
+          <Segmented label="Other tees' lines" value={s.linesMeet ?? "join"} onChange={v => set({ linesMeet: v === "alongside" ? "alongside" : undefined })}
             options={[{ value: "join", label: "Join the main line", title: "Each stops where it meets the main line" }, { value: "alongside", label: "Run beside it", title: "Each keeps to its own lane beside the main line, with its own arrowhead" }]} />
         </Field>
       )}
@@ -80,21 +81,21 @@ export function MapLines() {
         {look !== "classic" && (
           <>
             <Field label="Lines end">
-              <Segmented label="Lines end" value={s.lineEnd ?? "circle"} onChange={v => setStyle({ lineEnd: v === "basket" ? "basket" : undefined })}
+              <Segmented label="Lines end" value={s.lineEnd ?? "circle"} onChange={v => set({ lineEnd: v === "basket" ? "basket" : undefined })}
                 options={[{ value: "circle", label: "At the putting circle", title: "Every line stops at the basket's circle, aimed at the basket" }, { value: "basket", label: "At the basket", title: "Every line runs on to the basket" }]} />
             </Field>
             <Field label="Bends">
-              <Segmented label="Line bends" value={s.lineBends ?? "swept"} onChange={v => setStyle({ lineBends: v === "plotted" ? "plotted" : undefined })}
+              <Segmented label="Line bends" value={s.lineBends ?? "swept"} onChange={v => set({ lineBends: v === "plotted" ? "plotted" : undefined })}
                 options={[{ value: "swept", label: "Smoothed", title: "Bends drawn wide, as a disc flies them, staying on the fairway" }, { value: "plotted", label: "As plotted", title: "Through each bend exactly where it was put" }]} />
             </Field>
           </>
         )}
-        <StyleSlider k="lineWeight" label="Line weight" min={0.6} max={1.8} step={0.05} value={s.lineWeight ?? 1} format={v => `${Math.round(v * 100)}%`} live />
+        <StyleSlider onStyle={set} k="lineWeight" label="Line weight" min={0.6} max={1.8} step={0.05} value={s.lineWeight ?? 1} format={v => `${Math.round(v * 100)}%`} live />
         <Field label="Arrowheads">
-          <Segmented label="Arrowheads" value={s.arrowLook ?? (look === "classic" ? "triangle" : "leaf")} onChange={v => setStyle({ arrowLook: v === (look === "classic" ? "triangle" : "leaf") ? undefined : v })}
+          <Segmented label="Arrowheads" value={s.arrowLook ?? (look === "classic" ? "triangle" : "leaf")} onChange={v => set({ arrowLook: v === (look === "classic" ? "triangle" : "leaf") ? undefined : v })}
             options={[{ value: "leaf", label: "Leaf", title: "A painted head, shaped like a leaf" }, { value: "triangle", label: "Triangle", title: "A plain filled head" }, { value: "open", label: "Open", title: "Two strokes from the tip" }, { value: "none", label: "None", title: "No arrowheads: each line ends plain" }]} />
         </Field>
-        {s.arrowLook !== "none" && <StyleSlider k="arrowSize" label="Arrowhead size" min={0.5} max={2} step={0.05} value={s.arrowSize ?? 1} format={v => `${Math.round(v * 100)}%`} live />}
+        {s.arrowLook !== "none" && <StyleSlider onStyle={set} k="arrowSize" label="Arrowhead size" min={0.5} max={2} step={0.05} value={s.arrowSize ?? 1} format={v => `${Math.round(v * 100)}%`} live />}
       </div>
       <div className="text-xs touch:text-[13px] text-zinc-400 mb-1.5">Each tee's line</div>
       <div className="rounded-[16px] bg-white/[0.06] overflow-hidden mb-3">

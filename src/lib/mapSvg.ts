@@ -13,7 +13,7 @@ import { latitudeOf, sunFromOf } from "./mapLook";
 import { AMENITY_KINDS, AREA_KINDS, CIRCLE_ONE_FT, FIELD_KINDS, FT_PER_M, LINE_KINDS, STRUCTURE_KINDS, STRUCTURE_ORDER, TEE_LEVELS, TEE_ORDER } from "../constants";
 import type { AmenityItem, AreaItem, BasketItem, CourseDoc, DropZoneItem, LabelItem, LidarTree, LineItem, LineStyle, MandoItem, MapStyle, MapTheme, P, PageElementId, PageElementStyle, PaperSize, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem } from "../types";
 import { cacheDelete, cacheGet, cacheSet } from "./storage";
-import { mapLayoutOf, otherTeesAs, TEE_FADE, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE } from "./course";
+import { mapLayoutOf, otherTeesAs, lengthsFrom, listsEveryTee, TEE_FADE, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE } from "./course";
 import { boundsOf, densify, dist, nearestOnSegment, offsetPath, pathLength, pointAlong, pointInPolygon, polygonArea, rectCorners, rotatePoint, smoothPath, subPath } from "./geom";
 import { courseTotals, holeStats, isOb, isOutOfPlay, playsOf, type HoleStats } from "./holeStats";
 import { forestCanvas, forestCanvasAsync, letGoOf, paintedFrom, paintedLine, paintsAgain, paintsFromPhoto, treesOverOf, type CanopyGrid } from "./forest";
@@ -2054,7 +2054,7 @@ export const bestRotation = (doc: CourseDoc) => {
 /** The course map's page, in its frame (see MapStyle.frame): the same on every side. */
 export const renderPoster = (doc: CourseDoc, opts: PosterOptions) => {
   // (the tees the main layout doesn't play, left out when asked)
-  if (doc.style.otherTees === "hidden") doc = otherTeesAs(doc, mapLayoutOf(doc), "hidden", doc.style.otherTeeFade, doc.style.teePads);
+  { const s = doc.style; if (s.otherTees === "hidden" || s.teeColors?.length) doc = otherTeesAs(doc, mapLayoutOf(doc), { mode: s.otherTees, fade: s.otherTeeFade, pads: s.teePads, colors: s.teeColors, allLengths: s.allLengths }); }
   const out = posterPage(doc, opts);
   const f = doc.style.frame;
   if (!f) return out;
@@ -2208,7 +2208,7 @@ const posterPage = (doc: CourseDoc, opts: PosterOptions) => {
         // Layout chips: name with a rule in the tee color (when there's more than one), then
         // PAR | LENGTH on black; none once the title's Par and length is switched off
         const chips = te.parLength === false ? [] : drawnLayouts(doc).slice(0, 3).map(l => {
-          const ls = doc.holes.map(h => holeStats(doc, h, l)).filter(x => x.complete);
+          const ls = doc.holes.map(h => holeStats(lengthsFrom(doc), h, l)).filter(x => x.complete);
           // (a hole played as two numbers counts twice)
           return { l, par: ls.reduce((t, x) => t + x.par * playsOf(doc, x.holeId), 0), len: ls.reduce((t, x) => t + x.length * playsOf(doc, x.holeId), 0) };
         }).filter(c => c.par > 0);
@@ -2398,15 +2398,20 @@ export const scaleBar = (x: number, y: number, pxPerFt: number, ts: number, pal:
   return `<g><rect x="${n(x - 4 * ts)}" y="${n(y - h - 14 * ts)}" width="${n(w + 30 * ts)}" height="${n(h + 18 * ts)}" rx="${n(3 * ts)}" fill="${pal.panel}" fill-opacity="0.85"/>${[0, 1, 2, 3].map(seg).join("")}<rect x="${n(x)}" y="${n(y - h)}" width="${n(w)}" height="${n(h)}" fill="none" stroke="${pal.ink}" stroke-width="${n(0.6 * ts)}"/><text x="${n(x)}" y="${n(y - h - 4 * ts)}" font-family="Inter, Arial, sans-serif" font-size="${n(7.5 * ts)}" font-weight="600" fill="${pal.ink}">0</text><text x="${n(x + w)}" y="${n(y - h - 4 * ts)}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="${n(7.5 * ts)}" font-weight="600" fill="${pal.ink}">${len.toLocaleString()} ${units}</text></g>`;
 };
 
-/** The layouts the course map gives numbers for: every one, or its main one alone when the
- * other tees are left out (the others' tees aren't there to measure). */
-const drawnLayouts = (doc: CourseDoc) => (doc.style.otherTees === "hidden" ? [mapLayoutOf(doc)] : doc.layouts);
+/** The layouts the course map gives numbers for: every one, or (tees left out, and their lengths
+ * not kept) its main one alone, or those whose tee color is drawn. */
+const drawnLayouts = (doc: CourseDoc) => {
+  const s = doc.style;
+  if (listsEveryTee(doc) || s.teePads === false) return doc.layouts;
+  if (s.teeColors?.length) { const ls = doc.layouts.filter(l => s.teeColors!.includes(l.tee)); return ls.length ? ls : [mapLayoutOf(doc)]; }
+  return s.otherTees === "hidden" ? [mapLayoutOf(doc)] : doc.layouts;
+};
 
 /** The hole table: one row (or column, on a wide page) per hole with par and each layout's length
  * (or the columns asked for: names, par, lengths, elevation). */
 const holeTable = (doc: CourseDoc, stats: HoleStats[], x: number, y: number, w: number, ts: number, pal: Palette, font: string, mode: "vertical" | "horizontal", maxH: number, columns?: PageElementStyle["columns"]) => {
   const layouts = drawnLayouts(doc);
-  const lengths = layouts.map(l => doc.holes.map(h => holeStats(doc, h, l)));
+  const lengths = layouts.map(l => doc.holes.map(h => holeStats(lengthsFrom(doc), h, l)));
   const rows: string[] = [];
   const fs = 8.5 * ts;
   if (mode === "vertical") {

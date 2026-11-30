@@ -43,6 +43,45 @@ const scaleBar = (pxPerFoot: number, targetPx: number, units: "ft" | "m") => {
   return s && { px: s.px, label: s.feet >= 1000 && s.feet % 1000 === 0 ? `${s.feet / 1000} km` : `${s.feet.toLocaleString()} m` };
 };
 
+/** A new view, or null when the page can't have 3D graphics (the browser has turned them off for
+ * the site, or has none). Any other failure is thrown as before. */
+function viewOrNull(make: () => CourseView) {
+  try { return make(); }
+  catch (e) {
+    let gl = false;
+    try {
+      const c = document.createElement("canvas").getContext("webgl2");
+      gl = !!c;
+      c?.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch { /* none */ }
+    if (gl) throw e;
+    return null;
+  }
+}
+
+/** Said over the map in place of a blank one: the browser took the 3D view's graphics away and
+ * didn't give them back (a phone short of memory), or has turned 3D off for the site (after a
+ * graphics crash, until the browser is closed and opened again). The button makes the view again. */
+function LostView({ why, touch, onRetry }: { why: "lost" | "blocked"; touch: boolean; onRetry: () => void }) {
+  return (
+    <div className="absolute inset-0 z-[15] flex items-center justify-center p-4 bg-zinc-950" role="alert" data-testid="view-lost">
+      <div className="w-full max-w-sm glass rounded-2xl border border-white/[0.08] p-5">
+        <div className="text-base font-semibold text-zinc-50">{why === "lost" ? "The map stopped drawing" : "3D is turned off for this site"}</div>
+        <p className="mt-2 text-sm leading-relaxed text-zinc-300">
+          {why === "lost"
+            ? "The browser took back the graphics memory the map was using. Phones do this when they run low. Your course isn't affected."
+            : `The browser has turned off 3D graphics for this site, which it can do after a graphics crash. ${touch
+              ? "Close the browser fully (swipe it away from your recent apps) and open it again."
+              : "Close the browser fully and open it again. If that doesn't help, check that graphics acceleration is on in the browser's settings."}`}
+        </p>
+        <button className={`mt-4 h-11 px-5 rounded-full bg-orange-500 hover:bg-orange-400 active:bg-orange-300 text-sm font-semibold text-zinc-950 ${FOCUS}`} onClick={onRetry} data-testid="view-lost-retry">
+          {why === "lost" ? "Redraw the map" : "Try again"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The map and its controls. `compact` lays the controls out for a phone (a column of 44 px
  * buttons under the top bar, `controlsTop` from the top, the turn buttons left out when less
@@ -53,6 +92,10 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
   const [view, setView] = useState<CourseView | null>(null);
   const [info, setInfo] = useState<ViewInfo | null>(null);
   const [hover, setHover] = useState<P | null>(null);
+  // (the view's graphics taken away and not given back, or 3D turned off for the site: said over
+  // the map; a new key makes the view again)
+  const [lost, setLost] = useState<"lost" | "blocked" | null>(null);
+  const [viewKey, setViewKey] = useState(0);
   const doc = useCourse(s => s.doc);
   const ed = useEditor();
   const touch = useTouch();
@@ -62,7 +105,7 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
 
   useEffect(() => {
     if (!ref.current) return;
-    const v = new CourseView(ref.current, {
+    const v = viewOrNull(() => new CourseView(ref.current!, {
       onSelect: (id, add) => select(id, add),
       // (a site being looked over: its trees aren't made the course's own by a click; the look-over picks them)
       onAdoptTree: (tree, look) => { if (!useEditor.getState().reviewing) adoptTree(tree, look); },
@@ -123,7 +166,10 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
         const s = useEditor.getState();
         if (s.selectedId) cameraFrom(s.selectedId, i);
       }
-    });
+    }));
+    if (!v) { setLost("blocked"); setView(null); return; }
+    setLost(null);
+    v.onLost = gone => setLost(gone ? "lost" : null);
     setLiveView(v);
     (window as any).__dgView = v;
     // (the porch sums, for the tests)
@@ -132,10 +178,12 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
     const off = v.onView(setInfo);
     return () => {
       off();
-      v.dispose();
+      v.onLost = null;
+      // (a view whose graphics are gone may fail on the way out: it's thrown away all the same)
+      try { v.dispose(); } catch { ref.current?.replaceChildren(); }
       if (getView() === v) setLiveView(null);
     };
-  }, []);
+  }, [viewKey]);
 
   const stats = courseStats(doc);
   // Looked at only (shared, the public page): the course as its owner set it for viewers (the
@@ -323,10 +371,12 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
   const boxing = ed.dragSelect && ed.tool === "select";
   // (the scale only looking straight down: tilted, it's true only at the middle)
   const flat = !info || info.tiltDeg < 1;
+  const lostView = lost && <LostView why={lost} touch={touch} onRetry={() => { setLost(null); setViewKey(k => k + 1); }} />;
   if (compact) {
     return (
       <div className="absolute inset-0">
         <div ref={ref} data-testid="plan" className="absolute inset-0 overflow-hidden touch-none" />
+        {lostView}
         {/* (the comments' pins: on the map, under everything over it; auth/Comments) */}
         <div data-testid="map-pins" className="absolute inset-0 pointer-events-none isolate overflow-hidden" />
         <MyLocationDot view={view} stats={stats} />
@@ -340,6 +390,7 @@ export function MapViewport({ onContextMenu, compact, controlsTop = 0, controlsR
   return (
     <div className="absolute inset-0">
       <div ref={ref} data-testid="plan" className="absolute inset-0 overflow-hidden touch-none" />
+      {lostView}
         {/* (the comments' pins: on the map, under everything over it; auth/Comments) */}
         <div data-testid="map-pins" className="absolute inset-0 pointer-events-none isolate overflow-hidden" />
       {/* (you on the map: its own small part, so each GPS reading and compass turn redraws only it) */}

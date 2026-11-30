@@ -452,6 +452,14 @@ export class CourseView {
   private frames = 0;
   private povMarker: HTMLDivElement | null = null;
   private disposed = false;
+  /** When the browser took the view's graphics away (0: it hasn't). A phone short of memory does;
+   * the browser gives them back unless it has turned 3D off for the site. */
+  private lostAt = 0;
+  private lostTimer = 0;
+  /** Given back: what's drawn only on the graphics card is made again at the next frame. */
+  private restored = false;
+  /** Told when the view can't draw (its graphics taken away, not back within 3 s) and when it can again. */
+  onLost: ((lost: boolean) => void) | null = null;
 
   private offParts = onPartLoaded(() => this.invalidate(true));
 
@@ -476,6 +484,27 @@ export class CourseView {
     canvas.style.inset = "0";
     canvas.style.display = "block";
     container.appendChild(canvas);
+    // (three asks for the graphics back; until then nothing draws, and after 3 s the map says so)
+    {
+      const lost = () => {
+        this.lostAt = performance.now();
+        clearTimeout(this.lostTimer);
+        this.lostTimer = window.setTimeout(() => { if (this.lostAt && !this.disposed) this.onLost?.(true); }, 3000);
+      };
+      const back = () => {
+        this.lostAt = 0;
+        clearTimeout(this.lostTimer);
+        this.restored = true;
+        this.onLost?.(false);
+      };
+      canvas.addEventListener("webglcontextlost", lost);
+      canvas.addEventListener("webglcontextrestored", back);
+      this.disposers.push(() => {
+        canvas.removeEventListener("webglcontextlost", lost);
+        canvas.removeEventListener("webglcontextrestored", back);
+        clearTimeout(this.lostTimer);
+      });
+    }
 
     if (!document.getElementById("dg-view-style")) {
       const style = document.createElement("style");
@@ -2426,6 +2455,15 @@ export class CourseView {
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     const dt = this.clock.getDelta();
+    // (no graphics: every draw would fail. Given back: the shadows, the sky's light and the
+    // ponds' mirrors, drawn only on the graphics card, are made again)
+    if (this.lostAt) return;
+    if (this.restored) {
+      this.restored = false;
+      if (this.skyEnv) { this.skyEnvKey = ""; this.updateSkyEnv(this.sunDir.clone()); }
+      this.pondsAgain();
+      this.invalidate(true);
+    }
     if (this.slowQueue.size && (this.flyWait || this.stillFor() > 150)) this.drainSlow();
     else if (this.needWarm && !this.slowQueue.size && !this.capturing && this.stillFor() > 300) { this.needWarm = false; this.warmUp(); }
     else if ((this.pondsDirty || this.picturing) && !this.slowQueue.size && !this.needWarm && !this.warming && !this.capturing && !this.fly && this.stillFor() > 600) this.pictureStep();

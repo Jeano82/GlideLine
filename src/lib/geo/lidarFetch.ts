@@ -30,9 +30,10 @@ export type LidarSite = {
 };
 
 export type LidarOptions = {
-  /** Waited for before each tile's points are taken in on the page's own thread (a piece of work
-   * that would hold a moving picture still): whoever is drawing meanwhile says when. */
-  calm?: () => Promise<void>;
+  /** Waited for before tiles' points are taken in on the page's own thread (a piece of work that
+   * would hold a moving picture still): whoever is drawing meanwhile says when, and for how many
+   * milliseconds (6 when it doesn't say). The next tiles keep coming down meanwhile. */
+  calm?: () => Promise<number | void>;
   /** The ground's elevation from USGS 3DEP (the import's own download; not the coarser terrain
    * tiles), to check the survey's ground against; awaited only once the points are in. */
   dem?: Dem | null | Promise<Dem | null>;
@@ -227,6 +228,28 @@ export const fetchLidar = async (ref: GeoRef, onProgress: (fraction: number) => 
       if (!tiles.length) continue;
       const k = used.length + 1, total = tiles.reduce((t, x) => t + x.points, 0);
       let done = 0, next = 0, got = 0;
+      const take = (pts: TilePoints, points: number) => {
+        gather(g, pts, k);
+        ugFeed(ug, pts);
+        opts.onPoints?.(pts);
+        got += pts.n;
+        done += points;
+        // (the first survey's points most of the way, any after it the rest)
+        onProgress(used.length ? 0.9 + 0.05 * (done / total) : 0.9 * (done / total));
+      };
+      // (with something being drawn: the tiles read so far taken in at its quiet moments, as many
+      // as fit the time it gives, while the next ones keep coming down; a dozen at most waiting)
+      const ready: { pts: TilePoints; points: number }[] = [], room: (() => void)[] = [];
+      let taking: Promise<void> | null = null;
+      const takeReady = async () => {
+        try {
+          while (ready.length) {
+            const budget = (await opts.calm!()) || 6, t0 = performance.now();
+            do { const r = ready.shift()!; take(r.pts, r.points); } while (ready.length && performance.now() - t0 < budget);
+            for (const f of room.splice(0)) f();
+          }
+        } finally { taking = null; }
+      };
       // A few tiles coming down at once, each decoded as it comes
       const fetcher = async () => {
         while (next < tiles.length) {
@@ -237,17 +260,14 @@ export const fetchLidar = async (ref: GeoRef, onProgress: (fraction: number) => 
             return res.arrayBuffer();
           };
           const pts = await pool.tile(await get(), ref, box).catch(async () => pool.tile(await get(), ref, box));
-          if (opts.calm) await opts.calm();
-          gather(g, pts, k);
-          ugFeed(ug, pts);
-          opts.onPoints?.(pts);
-          got += pts.n;
-          done += tile.points;
-          // (the first survey's points most of the way, any after it the rest)
-          onProgress(used.length ? 0.9 + 0.05 * (done / total) : 0.9 * (done / total));
+          if (!opts.calm) { take(pts, tile.points); continue; }
+          ready.push({ pts, points: tile.points });
+          taking ??= takeReady();
+          while (ready.length >= 12) await new Promise<void>(r => room.push(r));
         }
       };
       await Promise.all(Array.from({ length: 6 }, fetcher));
+      while (taking) await taking;
       const c = claim(g, k);
       // (a survey that gave the site nothing is not one of its sources)
       if (!got) continue;

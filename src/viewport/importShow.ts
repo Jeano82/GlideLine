@@ -31,7 +31,7 @@ const say = (state: ShowState, extra: Record<string, unknown> = {}) => { (window
 /** A site still coming in, handed to the show a part at a time: each part waits in line and is let
  * into the course at a moment the picture is at rest. */
 type LivePart = { kind: "ground" | "photo" | "lidar" | "things" | "sort" | "final"; apply: () => void };
-type LiveState = { waiters: (() => void)[]; queue: LivePart[]; fraction: number; text: string; finalDone: boolean; ended: boolean; name: string; photo?: string; reveal?: () => void };
+type LiveState = { waiters: ((ms?: number) => void)[]; queue: LivePart[]; fraction: number; text: string; finalDone: boolean; ended: boolean; name: string; photo?: string; reveal?: () => void };
 const BIG = 1e6;
 const LIVE_ROWS: [string, string][] = [["ground", "Ground"], ["trees", "Trees"], ["water", "Water"], ["paths", "Paths, roads and more"], ["build", "Buildings and more"]];
 
@@ -45,6 +45,12 @@ const shortly = (s: string) => {
   const m = /^Bringing in the ([^,…]+?)(?:,| and |…|$)/.exec(s);
   return m ? `Fetching the ${m[1]}…` : /traced/.test(s) ? "Looking for buildings…" : s || "Fetching the rest…";
 };
+/** `f` once the frame being drawn is done, told how many milliseconds it may take: a part of the
+ * time between two frames at this device's own pace (6 at 60 frames a second, more where each
+ * frame waits longer on the graphics card), so the next frame is never late for it. */
+const afterFrame = (f: (ms: number) => void, pace: number) => { const ms = Math.max(4, Math.min(50, pace * 0.4)); setTimeout(() => f(ms), 0); };
+/** The middle of a few numbers. */
+const middle = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 /** Up to full size and a touch past it, then settled: a thing that has just grown. */
 const settle = (x: number) => { const u = cl(x) - 1; return 1 + 2.3 * u * u * u + 1.3 * u * u; };
 
@@ -81,9 +87,10 @@ export type LiveImport = {
   /** Resolves when the picture is at rest: the import sorts its sources out then (a long piece of
    * work on the page's thread, which would hold a moving picture still). */
   beforeSort(): Promise<void>;
-  /** Resolves at a moment nothing of the build is moving (within a few seconds at most): for a
-   * short piece of the import's work on the page's own thread. */
-  calm(): Promise<void>;
+  /** Resolves at a moment nothing of the build is moving (within a few seconds at most), in the
+   * free time between two frames, with how many milliseconds of it there are: for a short piece of
+   * the import's work on the page's own thread. */
+  calm(): Promise<number | void>;
   /** How far the whole import has got, and what it's doing. */
   progress(fraction: number, text: string): void;
   /** Everything's in: `commit` brings it into the course once the show reaches it. Resolves true
@@ -164,7 +171,7 @@ export function startLiveImport(o: { name: string; hide: (on: boolean) => void }
       else if (l.source === "lidar" && l.trees.length) L.queue.push({ kind: "lidar", apply: () => changeDoc(() => ({ lidar: { source: l.label, trees: l.trees }, terrainHeights: l.terrainHeights }), false) });
     },
     beforeSort() { return dead ? Promise.resolve() : new Promise<void>(ok => { L.queue.push({ kind: "sort", apply: ok }); setTimeout(ok, 20000); }); },
-    calm() { return dead || L.ended ? Promise.resolve() : new Promise<void>(ok => { L.waiters.push(ok); setTimeout(ok, 4000); }); },
+    calm() { return dead || L.ended ? Promise.resolve() : new Promise<number | void>(ok => { L.waiters.push(ok); setTimeout(ok, 4000); }); },
     progress(fraction, text) { L.fraction = fraction; L.text = text; },
     final(commit) {
       if (dead) return Promise.resolve(false);
@@ -364,7 +371,12 @@ class ImportShow {
     await new Promise<void>(done => {
       const tick = () => {
         const held = (window as any).__dgShowClock as (() => number) | undefined;
-        const nowReal = performance.now(); this.even = nowReal - lastReal < 40 ? this.even + 1 : 0; clock += Math.min(0.05, (nowReal - lastReal) / 1000) * this.speed; lastReal = nowReal;
+        // (on time: within a frame's worth of this device's own steady pace, a computer's 60 a
+        // second or a big site's 8 alike; a frame much later than that is something being made)
+        const nowReal = performance.now(), gap = nowReal - lastReal;
+        this.gaps.push(gap); if (this.gaps.length > 30) this.gaps.shift();
+        const pace = this.gaps.length >= 10 ? middle(this.gaps) : 0;
+        this.even = gap < Math.max(40, pace * 1.4) ? this.even + 1 : 0; clock += Math.min(0.05, (nowReal - lastReal) / 1000) * this.speed; lastReal = nowReal;
         const t = held ? held() : even ? clock : ((nowReal - t0) / 1000) * this.speed;
         if (this.stopped || v.disposed || this.live?.ended || t >= this.T.end) { done(); return; }
         this.tNow = t;
@@ -602,7 +614,8 @@ class ImportShow {
     if (this.photoAsked !== undefined && !this.photoSent && this.v.ground.photo?.image) { this.photoSent = true; try { this.v.renderer.initTexture(this.v.ground.photo); } catch { /* sent when it's first drawn */ } this.even = 0; }
     if (this.photoAsked !== undefined && this.photoAt === undefined && ((this.photoSent && this.even >= 8 && t >= this.photoAsked + 0.3) || t >= this.photoAsked + 4)) { this.photoAt = t + 0.1; if (this.revealAt === undefined) this.revealAt = t + 0.3; }
     // (the import's own short pieces of work: let through while nothing is moving)
-    if (L.waiters.length && (this.grounded ? !this.pending && t >= this.steps[this.steps.length - 1].to + 0.1 : this.groundAt === undefined || this.even < 4)) { const w = L.waiters.shift()!; w(); }
+    // (after this frame, for a part of the time till the next: no frame comes late for it)
+    if (L.waiters.length && (this.grounded ? !this.pending && t >= this.steps[this.steps.length - 1].to + 0.1 : this.groundAt === undefined || this.even < 4)) { const w = L.waiters.shift()!; afterFrame(w, this.gaps.length >= 10 ? middle(this.gaps) : 16.7); }
     // (the photo: laid on the ground the moment it's here, before anything moves; once the site
     // is moving it waits its turn like any other part, for a moment the picture is at rest)
     if (!this.grounded) { const pi = L.queue.findIndex(q => q.kind === "photo"); if (pi >= 0) { L.queue.splice(pi, 1)[0].apply(); this.photoAsked = t; this.even = 0; } }
@@ -966,6 +979,8 @@ class ImportShow {
   private chimed = false;
   /** How many frames in a row came on time (the graphics card done with what it had to make ready). */
   private even = 0;
+  /** The last frames' gaps (ms): on time is near this device's own steady pace. */
+  private gaps: number[] = [];
   /** A part taken in, its things held back: its steps begin once the frames come evenly. */
   private pending: { final: boolean; at: number } | null = null;
   private lidFrom: number | undefined;

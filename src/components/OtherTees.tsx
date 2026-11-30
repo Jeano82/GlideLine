@@ -26,14 +26,14 @@ export function OtherTeesPick({ forMap, value, fade, onChange, onFade, pads, onP
   return (
     <div data-testid={testid}>
       {multi && (
-        <Field label={forMap ? "Main layout" : "Layout"} hint={forMap ? "Drawn on top, with the distances. The other tees' lines join it." : "The layout shown here. Export can make any of them, or all."}>
+        <Field label={forMap ? "Main layout" : "Layout"} hint={forMap ? "Drawn on top, with the distances. The other tees' lines join it." : undefined}>
           <ChipPick label={forMap ? "Main layout" : "Layout"} testid={forMap ? "map-layout" : `${testid}-layout`} value={layout?.id ?? ""} onChange={pick}
             options={doc.layouts.map(l => ({ value: l.id, label: l.name, color: teeColorOf(doc.style, l.tee) }))} />
         </Field>
       )}
       <Toggle label="Tee pads" checked={pads} onChange={onPads} />
       {many && pads && (
-        <Field label="Other tees" help="other-tees" hint={multi && layout ? `Tees the ${layout.name} layout doesn't play.` : "Each hole's tees but the one it's played from."}>
+        <Field label="Other tees" help="other-tees">
           <Segmented label="Other tees" value={value} onChange={onChange}
             options={[{ value: "faded", label: "Faded" }, { value: "hidden", label: "Hidden" }, { value: "shown", label: "Shown" }]} />
         </Field>

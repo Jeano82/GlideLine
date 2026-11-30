@@ -2327,7 +2327,10 @@ export class CourseView {
       await this.applyPainted();
     }
     try {
-      return await recordFlights(this.flightFrames(opts.width, opts.height), doc, holeIds, opts);
+      // (the graphics card's name, for the details if the video fails)
+      const gl = this.renderer.getContext(), info = gl.getExtension("WEBGL_debug_renderer_info");
+      const gpu = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : undefined;
+      return await recordFlights(this.flightFrames(opts.width, opts.height), doc, holeIds, { gpu, ...opts });
     } finally {
       if (opts.ground !== undefined) {
         this.paintedRecord = undefined;

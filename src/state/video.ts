@@ -42,6 +42,12 @@ export const useVideoSettings = create<VideoSettings>()(set => ({
 
 if (typeof window !== "undefined") (window as any).__dgVideo = () => useVideoSettings.getState();
 
+/** A message's Copy details: what happened to a video, on the clipboard to send. */
+export const copyDetails = (details: () => Promise<string>) => ({
+  label: "Copy details",
+  run: () => void details().then(t => navigator.clipboard.writeText(t)).then(() => toast("Copied. Paste it into a message to us.", "success"), () => toast("Couldn't copy here. The details are also in the browser's console (F12).", "info"))
+});
+
 /** Records flyovers of the holes (in this order) and downloads the video. */
 export const recordVideo = (holeIds: string[]) => {
   const doc = getDoc();
@@ -72,6 +78,9 @@ export const recordVideo = (holeIds: string[]) => {
       const video = await view.recordFlyover(holeIds, {
         width, height, fps, signal: ctrl.signal, ground,
         onProgress: f => { at = f; job.progress(f); },
+        // (the graphics card's encoder stopped: said, and the video made again with the browser's own)
+        onRetry: (why, details) => { at = 0; job.progress(0, "Recording again with the browser's encoder"); toast(why, "info", false, copyDetails(details), 30000); },
+        groundName: look === "ground" ? "Course" : look === "painted" ? "Painted" : "Photo",
         onHole: (id, i, count, stage) => {
           if (stage === "sharpening" && look !== "painted") return;
           job.progress(at, stage === "sharpening" ? `Sharpening hole ${holeLabel(doc, id)}` : `Recording hole ${holeLabel(doc, id)}${count > 1 ? ` (${i + 1} of ${count})` : ""}`);
@@ -81,6 +90,10 @@ export const recordVideo = (holeIds: string[]) => {
       toast(`Flyover video saved: ${Math.round(video.seconds)} s, ${width} × ${height}, ${video.ext.toUpperCase()}.`, "success");
     } catch (err) {
       if (!job.signal.aborted && ctrl.signal.aborted) throw new Error("Another course was opened, so the recording stopped.");
+      // (its encoders stopped: the message with Copy details)
+      // (by name: the recorder loads only when a video is made, so it stays out of the app's first download)
+      const failed = err as { name?: string; details?: () => Promise<string> } | null;
+      if (failed?.name === "VideoFailed" && failed.details) Object.assign(failed, { action: copyDetails(failed.details) });
       throw err;
     } finally {
       off();

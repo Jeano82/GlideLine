@@ -78,8 +78,8 @@ export const recordVideo = (holeIds: string[]) => {
       const video = await view.recordFlyover(holeIds, {
         width, height, fps, signal: ctrl.signal, ground,
         onProgress: f => { at = f; job.progress(f); },
-        // (the graphics card's encoder stopped: said, and the video made again with the browser's own)
-        onRetry: (why, details) => { at = 0; job.progress(0, "Recording again with the browser's encoder"); toast(why, "info", false, copyDetails(details), 30000); },
+        // (the encoder stopped, or the browser took it back: said, and the video made again)
+        onRetry: (why, details, now) => { at = 0; job.progress(0, now); toast(why, "info", false, copyDetails(details), 30000); },
         groundName: look === "ground" ? "Course" : look === "painted" ? "Painted" : "Photo",
         onHole: (id, i, count, stage) => {
           if (stage === "sharpening" && look !== "painted") return;

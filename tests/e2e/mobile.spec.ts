@@ -64,7 +64,9 @@ test.describe("phone", () => {
     const dial = page.getByTestId("dial");
     // (the menu grown out of its button all the way before the dial's place is measured)
     await expect(dial).toBeVisible();
-    await page.waitForTimeout(400);
+    // (in place: the same box twice, 150 ms apart; a slow machine grows it for longer)
+    let was = "";
+    await expect.poll(async () => { const now = JSON.stringify(await dial.boundingBox()); const still = now === was; was = now; if (!still) await page.waitForTimeout(150); return still; }, { timeout: 10_000 }).toBe(true);
     const w0 = (await course(page)).holes[0].fairwayWidth;
     const past0 = await page.evaluate(() => (window as any).__dgHistory().past);
     const b = (await dial.boundingBox())!;

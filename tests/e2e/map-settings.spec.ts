@@ -67,7 +67,9 @@ test(`every map setting changes the map in the ${theme} style`, async ({ page })
       for (const [name, change, pre] of settings) {
         const from = pre ? pre(base) : base;
         const d = await w.__dgMapDiff(doc, from, change(from), view);
-        if (d < 0.02) found.push(`${t}: ${name} (${d.toFixed(3)})`);
+        // (a path's look changes only its thin strip of the picture: half the bar; a setting that
+        // does nothing scores 0)
+        if (d < (name.startsWith("paths ") ? 0.01 : 0.02)) found.push(`${t}: ${name} (${d.toFixed(3)})`);
       }
     }
     return found;

@@ -38,28 +38,52 @@ export type { FrameInfo };
 export interface FlightFrames {
   /** Seconds the flight over the hole lasts (0: the hole can't be flown: no tee or basket). */
   duration(holeId: string): number;
-  /** Draws the hole's flight at `t` seconds into `out` (RGBA, top row first, opaque). */
-  draw(holeId: string, t: number, out: Uint8ClampedArray): FrameInfo;
+  /** Draws the hole's flight at `t` seconds into `out` (RGBA, top row first, opaque). Null: the
+   * graphics were taken away (the browser lost them), so nothing was drawn. */
+  draw(holeId: string, t: number, out: Uint8ClampedArray): FrameInfo | null;
+  /** After a null draw: resolves once the graphics are back and the frame can be drawn again;
+   * rejects with what to tell the person if they don't come back. */
+  regained?(): Promise<void>;
   /** Gets the ground ready for a hole before its frames (its sharp painting). */
   prepare?(holeId: string): Promise<void>;
   dispose(): void;
 }
 
 const abortError = () => new DOMException("The recording was cancelled.", "AbortError");
+const isAbort = (e: unknown) => (e as { name?: string } | null)?.name === "AbortError";
+/** `p`, or the cancel as soon as the person cancels (what `p` was doing finishes unwatched). */
+const orCancel = <T>(p: Promise<T>, signal?: AbortSignal) =>
+  !signal ? p : new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(abortError());
+    const cancel = () => reject(abortError());
+    signal.addEventListener("abort", cancel, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
 
 /** How long an encoder may go without taking a frame before it's taken to have stopped (a
  * graphics card's encoder that hangs: no error, it just never takes the next frame). */
 export const STALL_MS = 12_000;
-/** An encoder that stopped taking frames, or that the browser took back (`reclaimed`: Chrome
- * takes a graphics card's encoder that sat idle for 90 s while the tab was in the background):
- * which one, at which frame, and whether the tab was in the background then. */
+/** An encoder that stopped taking frames, that failed with an error of its own (`failed`: the
+ * browser's words, as a graphics card's encoder that can't start or breaks mid-video), or that the
+ * browser took back (`reclaimed`: Chrome takes a graphics card's encoder that sat idle for 90 s
+ * while the tab was in the background): which one, at which frame, and whether the tab was in the
+ * background then. */
 export class EncoderStall extends Error {
   hidden = typeof document !== "undefined" && document.hidden;
-  constructor(public codec: string, public software: boolean, public frame: number, public reclaimed = false) {
-    super(`The video encoder (${codec}) ${reclaimed ? "was taken back by the browser" : "stopped taking frames"} at frame ${frame + 1}.`);
+  constructor(public codec: string, public software: boolean, public frame: number, public reclaimed = false, public failed?: string) {
+    super(`The video encoder (${codec}) ${reclaimed ? "was taken back by the browser" : failed ? `failed (${failed})` : "stopped taking frames"} at frame ${frame + 1}.`);
     this.name = "EncoderStall";
   }
 }
+/** What an encoder did, as a person would say it. */
+const whatHappened = (e: EncoderStall) => (e.reclaimed ? "was taken back by the browser" : e.failed ? "failed" : "stopped taking frames");
+/** An encoder's error as an EncoderStall (the browser taking it back: "QuotaExceededError: Codec
+ * reclaimed due to inactivity"). */
+const stallOf = (e: unknown, codec: string, software: boolean, frame: number) => {
+  const err = e as { name?: string; message?: string } | null;
+  if (err?.name === "QuotaExceededError") return new EncoderStall(codec, software, frame, true);
+  return new EncoderStall(codec, software, frame, false, err?.message ? `${err.name ?? "Error"}: ${err.message}` : String(e));
+};
 /** A video that couldn't be made because its encoders stopped: `details` to copy and send. */
 export class VideoFailed extends Error {
   constructor(message: string, public details: () => Promise<string>) {
@@ -137,8 +161,9 @@ type Sink = {
 /** WebCodecs: H.264 in an MP4 if the browser has an encoder for it, else VP9 or VP8 in a WebM.
  * `software`: only the browser's own encoders (VP9 or VP8 in a WebM), not the graphics card's (on
  * Windows, Chrome's H.264 is the graphics card's alone). An encoder that takes no frame for
- * STALL_MS throws EncoderStall instead of waiting for ever. */
-async function webCodecsSink(width: number, height: number, fps: number, software = false): Promise<Sink | null> {
+ * STALL_MS throws EncoderStall instead of waiting for ever, and so does one that fails. Cancelling
+ * (`signal`) stops a wait for the encoder at once. */
+async function webCodecsSink(width: number, height: number, fps: number, software = false, signal?: AbortSignal): Promise<Sink | null> {
   if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return null;
   const bitrate = videoBitrate(width, height, fps);
   const tries: { codec: string; mp4: boolean }[] = [
@@ -171,8 +196,8 @@ async function webCodecsSink(width: number, height: number, fps: number, softwar
     let at = 0;
     const encoder = new VideoEncoder({
       output: (chunk, meta) => { alive = performance.now(); muxer.addVideoChunk(chunk, meta); },
-      // ("QuotaExceededError: Codec reclaimed due to inactivity": the browser took it back)
-      error: e => { failure = (e as { name?: string } | null)?.name === "QuotaExceededError" ? new EncoderStall(t.codec, software, at, true) : e instanceof Error ? e : new Error(String(e)); }
+      // (any error of the encoder's: taken back, or failed, so another one can be tried)
+      error: e => { failure = stallOf(e, t.codec, software, at); }
     });
     encoder.addEventListener("dequeue", () => { alive = performance.now(); });
     encoder.configure(config);
@@ -182,15 +207,23 @@ async function webCodecsSink(width: number, height: number, fps: number, softwar
       codec: t.codec,
       async add(canvas, index, keyFrame) {
         at = index;
+        if (signal?.aborted) throw abortError();
         if (failure) throw failure;
         // Don't run ahead of the encoder; one that takes nothing for STALL_MS has stopped
         if (encoder.encodeQueueSize <= 4) alive = performance.now();
         while (encoder.encodeQueueSize > 4) {
           await new Promise<void>(resolve => {
-            const done = () => resolve();
-            encoder.addEventListener("dequeue", done, { once: true });
-            setTimeout(done, 50);
+            const done = () => {
+              clearTimeout(timer);
+              encoder.removeEventListener("dequeue", done);
+              signal?.removeEventListener("abort", done);
+              resolve();
+            };
+            const timer = setTimeout(done, 50);
+            encoder.addEventListener("dequeue", done);
+            signal?.addEventListener("abort", done);
           });
+          if (signal?.aborted) throw abortError();
           if (failure) throw failure;
           if (performance.now() - alive > STALL_MS) throw new EncoderStall(t.codec, software, index);
         }
@@ -206,8 +239,9 @@ async function webCodecsSink(width: number, height: number, fps: number, softwar
         if (failure) throw failure;
         // (the last frames out; an encoder that never gives them back has stopped)
         let late: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([encoder.flush(), new Promise<never>((_, no) => { late = setTimeout(() => no(new EncoderStall(t.codec, software, -1)), STALL_MS * 2); })])
-          .catch(e => { throw failure ?? ((e as { name?: string } | null)?.name === "QuotaExceededError" ? new EncoderStall(t.codec, software, -1, true) : e); })
+        const flushed = Promise.race([encoder.flush(), new Promise<never>((_, no) => { late = setTimeout(() => no(new EncoderStall(t.codec, software, -1)), STALL_MS * 2); })]);
+        await orCancel(flushed, signal)
+          .catch(e => { throw isAbort(e) ? e : failure ?? (e instanceof EncoderStall ? e : stallOf(e, t.codec, software, -1)); })
           .finally(() => clearTimeout(late));
         if (failure) throw failure;
         encoder.close();
@@ -292,15 +326,23 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
   // and may take back its graphics card encoder; for the details)
   let awayMs = 0;
   let awayAt = document.hidden ? performance.now() : 0;
+  // (once the recording is over: whether the tab was in the background at its end; the time
+  // after it doesn't count, since the details may be copied much later)
+  let endedAway: boolean | null = null;
   const onAway = () => {
     if (document.hidden) awayAt ||= performance.now();
     else if (awayAt) { awayMs += performance.now() - awayAt; awayAt = 0; }
   };
   const away = () => {
-    const s = Math.round((awayMs + (awayAt ? performance.now() - awayAt : 0)) / 1000);
-    return s < 1 ? "no" : `${s} s${document.hidden ? ", and still is" : ""}`;
+    const ms = awayMs + (awayAt ? performance.now() - awayAt : 0);
+    const still = endedAway ?? document.hidden;
+    if (!ms && !still) return "no";
+    const s = ms < 1000 ? "under 1 s" : `${Math.round(ms / 1000)} s`;
+    return `${s}${still ? (endedAway === null ? ", and still is" : ", to the end") : ""}`;
   };
   document.addEventListener("visibilitychange", onAway);
+  /** A wait (the ground, the graphics coming back) that Cancel ends at once. */
+  const waitFor = <T>(p: Promise<T>) => orCancel(p, opts.signal);
   try {
     const holes = holeIds.map(id => ({ id, dur: src.duration(id) })).filter(x => x.dur > 0);
     if (!holes.length) throw new Error("Nothing to fly over yet.");
@@ -318,7 +360,7 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
       await Promise.race([Promise.all(["700 30px Oswald", "600 30px Oswald", `700 30px ${head}`, `600 30px ${head}`, "600 15px Inter", "700 15px Inter"].map(f => document.fonts.load(f).catch(() => []))), sleep(1500)]);
     }
     const image = g.createImageData(width, height);
-    sink = (await webCodecsSink(width, height, fps)) ?? recorderSink(canvas, width, height, fps);
+    sink = (await webCodecsSink(width, height, fps, false, opts.signal)) ?? recorderSink(canvas, width, height, fps);
     if (!sink) throw new Error("This browser can't make videos. Try a recent Chrome or Edge on a computer.");
     /** Every frame, into `out`, then the file. */
     const frames = async (out: Sink): Promise<FlyoverVideo> => {
@@ -332,7 +374,7 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
           const id = holes[f.hole].id;
           await out.pause?.();
           opts.onHole?.(id, f.hole, holes.length, "sharpening");
-          await src.prepare?.(id);
+          if (src.prepare) await waitFor(src.prepare(id));
           opts.onHole?.(id, f.hole, holes.length, "recording");
           out.resume?.();
           ready = f.hole;
@@ -340,7 +382,18 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
         }
         if (out.behind?.(i) && !f.cut) continue;
         if (f.render) {
-          info = src.draw(holes[f.hole].id, f.t, image.data);
+          // (graphics taken away: nothing was drawn, so the frame waits for them and is drawn
+          // again, rather than the last picture going in over and over)
+          let drawn = src.draw(holes[f.hole].id, f.t, image.data);
+          while (!drawn) {
+            if (!src.regained) throw new Error("The graphics stopped drawing, so the video stopped. Make it again once the map shows.");
+            // (a real-time recorder leaves the wait out of the video)
+            await out.pause?.();
+            await waitFor(src.regained());
+            out.resume?.();
+            drawn = src.draw(holes[f.hole].id, f.t, image.data);
+          }
+          info = drawn;
           g.putImageData(image, 0, 0);
           drawOverlay(g, width, height, titles[f.hole], f.title, info, doc);
         }
@@ -356,24 +409,30 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
       return { ...file, codec: out.codec, frames: plan.length, seconds: plan.length / fps };
     };
 
-    // (an encoder that stops: the video once more with the browser's own; that one too: said.
-    // One the browser took back, the tab in the background: the same kind again, twice at most)
+    // (an encoder that stops or fails: the video once more with the browser's own; that one too:
+    // said. One the browser took back, the tab in the background: the same kind again, twice at
+    // most. Cancelled meanwhile: just that)
     const tried: EncoderStall[] = [];
     for (;;) {
       try {
         return await frames(sink);
       } catch (err) {
+        if (opts.signal?.aborted) throw abortError();
         if (!(err instanceof EncoderStall)) throw err;
         tried.push(err);
         sink.close();
         const again = err.reclaimed && tried.filter(e => e.reclaimed).length <= 2;
-        const next = again ? await webCodecsSink(width, height, fps, err.software) : err.software ? null : await webCodecsSink(width, height, fps, true);
+        const next = again ? await webCodecsSink(width, height, fps, err.software, opts.signal) : err.software ? null : await webCodecsSink(width, height, fps, true, opts.signal);
+        if (opts.signal?.aborted) {
+          next?.close();
+          throw abortError();
+        }
         // (what happened, in plain lines, to copy and send; asked for only when wanted)
         const stalls = [...tried];
         const where = (e: EncoderStall) => `${e.frame >= 0 ? `at frame ${e.frame + 1} of ${plan.length}` : "at the end"}${e.hidden ? ", tab in the background" : ""}`;
         const details = async () => [
           "GlideLine Studio flyover video",
-          ...stalls.map(e => `${e.reclaimed ? "Taken back by the browser" : "Stopped"}: ${codecName(e.codec)} (${e.codec}) on the ${e.software ? "browser's own encoder" : "graphics card's encoder"}, ${where(e)}`),
+          ...stalls.map(e => `${e.reclaimed ? "Taken back by the browser" : e.failed ? `Failed (${e.failed})` : "Stopped"}: ${codecName(e.codec)} (${e.codec}) on the ${e.software ? "browser's own encoder" : "graphics card's encoder"}, ${where(e)}`),
           next ? `Then: ${codecName(next.codec)} (${next.codec})${again ? ", the same kind again" : " on the browser's own encoder"}, from the start` : "Then: no other encoder to try",
           `Video: ${width} x ${height}, ${fps} fps, ${holes.length} hole${holes.length === 1 ? "" : "s"}, ${plan.length} frames${opts.groundName ? `, ground ${opts.groundName}` : ""}`,
           `Tab in the background: ${away()}`,
@@ -383,7 +442,7 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
           `App: ${location.host} ${(document.querySelector('script[src*="/assets/index-"]') as HTMLScriptElement | null)?.src.split("/").pop() ?? ""}`,
           `When: ${new Date().toISOString()}`
         ].join("\n");
-        void details().then(d => console.error(`Flyover video: the encoder ${err.reclaimed ? "was taken back by the browser" : "stopped taking frames"}\n${d}`));
+        void details().then(d => console.error(`Flyover video: the encoder ${whatHappened(err)}\n${d}`));
         const at = err.frame >= 0 ? `at frame ${err.frame + 1} of ${plan.length}` : "at the end";
         const send = "Copy details puts what happened on the clipboard, to send to us.";
         const bg = err.hidden ? ", while this tab was in the background" : "";
@@ -392,19 +451,21 @@ export async function recordFlights(src: FlightFrames, doc: CourseDoc, holeIds: 
           throw new VideoFailed(err.reclaimed
             ? `The video couldn't be made: the browser took back its video encoder (${codecName(err.codec)}) ${at}${bg}. Keep this tab in front until the video is saved. ${send}`
             : first && first !== err
-            ? `The video couldn't be made: the graphics card's video encoder (${codecName(first.codec)}) stopped taking frames ${first.frame >= 0 ? `at frame ${first.frame + 1}` : "at the end"}, and so did the browser's own (${codecName(err.codec)}) ${at}. Updating the graphics driver may fix it. ${send}`
-            : `The video couldn't be made: the video encoder (${codecName(err.codec)}) stopped taking frames ${at}, and this browser has no other. Updating the graphics driver may fix it. ${send}`, details);
+            ? `The video couldn't be made: the graphics card's video encoder (${codecName(first.codec)}) ${whatHappened(first)} ${first.frame >= 0 ? `at frame ${first.frame + 1}` : "at the end"}, and ${whatHappened(first) === whatHappened(err) ? "so did the browser's own" : `the browser's own ${whatHappened(err)}`} (${codecName(err.codec)}) ${at}. Updating the graphics driver may fix it. ${send}`
+            : `The video couldn't be made: the video encoder (${codecName(err.codec)}) ${whatHappened(err)} ${at}, and this browser has no other. Updating the graphics driver may fix it. ${send}`, details);
         }
         sink = next;
         if (again) opts.onRetry?.(`The browser took back the video encoder ${at}${bg}, so the video is starting over. Keep this tab in front until it's saved.`, details, "Recording again");
         else if (err.reclaimed) opts.onRetry?.(`The browser took back the graphics card's video encoder again ${at}${bg}, so the video is being made with the browser's own encoder, as a WebM file. Keep this tab in front until it's saved.`, details, "Recording again with the browser's encoder");
-        else opts.onRetry?.(`The graphics card's video encoder (${codecName(err.codec)}) stopped ${at}, so the video is being made again with the browser's own encoder, as a WebM file.`, details, "Recording again with the browser's encoder");
+        else opts.onRetry?.(`The graphics card's video encoder (${codecName(err.codec)}) ${err.failed ? "failed" : "stopped"} ${at}, so the video is being made again with the browser's own encoder, as a WebM file.`, details, "Recording again with the browser's encoder");
       }
     }
   } finally {
     sink?.close();
     src.dispose();
     document.removeEventListener("visibilitychange", onAway);
+    endedAway = document.hidden;
+    if (awayAt) { awayMs += performance.now() - awayAt; awayAt = 0; }
   }
 
 }

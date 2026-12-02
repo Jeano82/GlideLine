@@ -6,7 +6,7 @@
 // Texture coordinates are in feet, so every texture is at its real size.
 import * as THREE from "three";
 import type { AddOn, FenceStyle, P, StructureItem } from "../types";
-import { pointInPolygon } from "../lib/geom";
+import { pointAlong, pointInPolygon } from "../lib/geom";
 import { addOnLevels, BEAM, buildingColors, buildingFrame, outlineOf, roofingOf, sidingOf, stepsUp, windowStyleOf, type Frame } from "../lib/buildingParts";
 import { STRUCTURE_INK } from "../lib/symbols";
 import { glass, onLookLoaded, paint as paintOf, ROOF_SHADE, ROOFING_SCAN, room, SIDING_SCAN, surface } from "./buildingLook";
@@ -427,6 +427,48 @@ const stairs = (st: StructureItem, g: Ground, parts: Parts) => {
       const c = new V3(step.at.x, 0, step.at.y).addScaledVector(ez, side * (half - 0.15));
       timber.box(new V3(c.x, (lo + step.top + 0.1) / 2, c.z), ex, UP, ez, len / 2 + 0.02, (step.top + 0.1 - lo) / 2, 0.15);
     }
+  }
+};
+
+/** Stairs on a path, as trail steps are built: each tread the path's own surface (filled in to
+ * the step's level), a timber across its front (a stone nosing on a paved path) with its ends
+ * set into the banks, the treads turning with the path. The treads' material is the path's: the
+ * caller gives it to the mesh named "tread". */
+export type StairsOnPath = { pts: P[]; width: number; surface: string };
+const trailSteps = (on: StairsOnPath, g: Ground, parts: Parts) => {
+  const steps = stairSteps(on.pts, g);
+  if (!steps.length) return;
+  const half = on.width / 2;
+  const tread = (parts.tread ??= new Mesher());
+  const paved = on.surface === "paved";
+  // (a paved path's steps are its own slabs; the rest have a log across each step's front)
+  const nose = paved ? tread : (parts.log ??= new Mesher());
+  const up = steps[steps.length - 1].top >= steps[0].top;
+  const at = (s: number) => {
+    const { point, angle } = pointAlong(on.pts, s);
+    return { p: point, d: new V3(Math.cos(angle), 0, Math.sin(angle)), n: new V3(-Math.sin(angle), 0, Math.cos(angle)) };
+  };
+  const side = (c: ReturnType<typeof at>, k: number, y: number, h = half) => new V3(c.p.x + c.n.x * h * k, y, c.p.y + c.n.z * h * k);
+  // (each step's sides are earth banked down to the ground, not boards)
+  const bank = (parts.bank ??= new Mesher());
+  for (const step of steps) {
+    const lo = step.low - 0.6, top = step.top, wide = half + (top - lo) * 0.15;
+    const n = Math.max(1, Math.ceil((step.s1 - step.s0) / 0.5));
+    const cuts = Array.from({ length: n + 1 }, (_, i) => ({ s: step.s0 + ((step.s1 - step.s0) * i) / n, ...at(step.s0 + ((step.s1 - step.s0) * i) / n) }));
+    for (let i = 0; i < n; i++) {
+      const a = cuts[i], b = cuts[i + 1];
+      // (the tread, and its sides down into the ground)
+      tread.quad(side(a, -1, top), side(b, -1, top), side(b, 1, top), side(a, 1, top), [[a.s, -half], [b.s, -half], [b.s, half], [a.s, half]], UP);
+      for (const k of [-1, 1]) bank.quad(side(a, k, lo, wide), side(b, k, lo, wide), side(b, k, top), side(a, k, top), [[a.s, lo], [b.s, lo], [b.s, top], [a.s, top]], a.n.clone().multiplyScalar(k).add(UP).normalize());
+    }
+    // (its two ends: the face of the step and its back)
+    for (const [c, out] of [[cuts[0], -1], [cuts[n], 1]] as const)
+      bank.quad(side(c, -1, lo, wide), side(c, 1, lo, wide), side(c, 1, top), side(c, -1, top), [[-wide, lo], [wide, lo], [half, top], [-half, top]], c.d.clone().multiplyScalar(out));
+    // The timber (or stone) across its front, its ends into the banks
+    const f = up ? cuts[0] : cuts[n], into = up ? 1 : -1;
+    const T = paved ? 0.3 : 0.33, over = paved ? 0.03 : 0.06, reach = paved ? 0 : 0.04;
+    const c = new V3(f.p.x, (lo + top + over) / 2, f.p.y).addScaledVector(f.d, into * T / 2);
+    nose.box(c, f.d, UP, f.n, T / 2, (top + over - lo) / 2, half + reach);
   }
 };
 
@@ -874,20 +916,28 @@ const buildingMaterial = (key: string, st: StructureItem): THREE.Material => {
   }
 };
 
+/** Trail steps' logs: the timber, darker and browner, as a log set in the ground weathers. */
+let logMat: THREE.Material | null = null;
+const logMaterial = () => {
+  if (!logMat) { const m = (material("timber") as THREE.MeshStandardMaterial).clone(); m.color.set("#a07c5a"); logMat = m; }
+  return logMat;
+};
+
 /**
  * A built thing as a 3D model on the ground (`groundAt` gives the ground's height). The group is
  * named "structure:<id>"; its meshes cast and catch shadows.
  */
-export const createStructure = (st: StructureItem, groundAt: Ground) => {
+export const createStructure = (st: StructureItem, groundAt: Ground, onPath?: StairsOnPath | null) => {
   const group = new THREE.Group();
   group.name = `structure:${st.id}`;
   group.userData.structure = st.kind;
   if (st.points.length < (isLineKind(st.kind) ? 2 : 3)) return group;
   const parts: Parts = {};
-  ({ bridge, boardwalk, stairs, wall, building, shelter, deck: deckModel })[st.kind](st, groundAt, parts);
+  if (st.kind === "stairs" && onPath) trailSteps(onPath, groundAt, parts);
+  else ({ bridge, boardwalk, stairs, wall, building, shelter, deck: deckModel })[st.kind](st, groundAt, parts);
   for (const [key, m] of Object.entries(parts) as [string, Mesher][]) {
     if (!m || m.empty) continue;
-    const mesh = new THREE.Mesh(m.geometry(), st.kind === "building" ? buildingMaterial(key, st) : key === "shelterRoof" ? surface("roofmetal", st.roofColor ?? STRUCTURE_INK.shelter, true, ROOF_SHADE) : material(key as MatKey));
+    const mesh = new THREE.Mesh(m.geometry(), st.kind === "building" ? buildingMaterial(key, st) : key === "shelterRoof" ? surface("roofmetal", st.roofColor ?? STRUCTURE_INK.shelter, true, ROOF_SHADE) : key === "tread" || key === "bank" ? material("concrete") : key === "log" ? logMaterial() : material(key as MatKey));
     mesh.name = key.split("|")[0];
     // (glass and the rooms behind it cast no shadow)
     mesh.castShadow = key !== "glass" && key !== "room";

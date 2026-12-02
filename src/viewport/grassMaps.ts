@@ -3,11 +3,12 @@
 // grass in the rough, a thin forest floor in the woods, mown grass on sports fields, and none on
 // water, sand, paving, paths, roads, creeks, tee pads, painted dirt, courts, pools or infields.
 import { heightAt } from "../lib/terrainGrid";
-import { corridor, rectCorners, smoothPath } from "../lib/geom";
+import { corridor, rectCorners, smoothPath, subPath } from "../lib/geom";
 import { GROUND_MATERIALS, PAINT_CELL_FT } from "../lib/groundPaint";
 import { LINE_KINDS, STEEP_NEVER } from "../constants";
-import { drawnAreas, fairwayOutline, linePath, teeAim, teeLines, widthAlong, widthVaries } from "../lib/course";
+import { drawnAreas, fairwayOutline, linePath, teeAim, teeLines, stairsOnPaths, widthAlong, widthVaries } from "../lib/course";
 import { landscapeOf } from "../lib/landscapes";
+import { structurePath, structureWidth } from "../lib/structures";
 import { GRASS_INKS, fieldPlan } from "../lib/fieldPlan";
 import { GRASS, type GrassMaps, type GrassTerrain } from "../three/grass";
 import type { AreaItem, LineItem, P, TeeItem } from "../types";
@@ -97,12 +98,20 @@ export const grassMaps = (doc: ViewDoc): GrassMaps | null => {
   }
   for (const l of lines) {
     const w = l.width ?? LINE_KINDS[l.kind].width;
-    if (l.kind !== "path" && l.kind !== "road" && l.kind !== "stream") continue;
+    if (l.kind !== "path" && l.kind !== "road" && l.kind !== "stream" && !(l.kind === "walk" && w > 0)) continue;
     // (a creek wider or narrower along the way: its outline)
     if (widthVaries(l)) {
       const along = widthAlong(l, w);
       poly(corridor(linePath(l), t => along(t) + 1, 8), field(0, 0), null);
     } else stroke(linePath(l), w + 1, field(0, 0));
+  }
+  // None on stairs (and their banks)
+  // (stairs along a path: its steps, on its line)
+  const { on: stairsOn } = stairsOnPaths(doc.course.items);
+  for (const st of doc.course.items) if (st.type === "structure" && st.kind === "stairs" && st.points.length >= 2) {
+    const on = stairsOn.get(st.id);
+    if (on) stroke(subPath(linePath(on.line), on.a, on.b), on.width + 0.6, field(0, 0));
+    else stroke(structurePath(st), structureWidth(st) + 0.6, field(0, 0));
   }
   // Worn ground round each tee, where everyone stands and walks off: thin grass over dirt
   const wornTint = blend("#7a6242", doc.groundColor, 0.3);

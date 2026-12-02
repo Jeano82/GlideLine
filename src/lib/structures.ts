@@ -4,7 +4,7 @@
 // Forest painting and the 3D models. Plan units are feet.
 import { STRUCTURE_KINDS } from "../constants";
 import type { P, RoofKind, StructureItem, StructureKind } from "../types";
-import { boundsOf, pathLength, pointAlong, smoothPath } from "./geom";
+import { boundsOf, nearestAlong, pathLength, pointAlong, smoothPath } from "./geom";
 
 type Ground = (x: number, y: number) => number;
 
@@ -330,4 +330,17 @@ export const roofBreaks = (a: P, b: P, roof: Roof): P[] => {
     if (Math.abs(roof.run(at(t)) - (r0[i] + (r1[i] - r0[i]) * t)) < 1e-6) ts.push(t);
   }
   return [...new Set(ts)].sort((x, y) => x - y).map(at);
+};
+
+/** Stairs laid along a path: the stretch of the path (0 to 1 along it) they cover, when their
+ * ends and the points between are all on it; else null. */
+export const stairsSpan = (pathPts: P[], pathWidth: number, stairs: P[]): [number, number] | null => {
+  if (pathPts.length < 2 || stairs.length < 2) return null;
+  const L = pathLength(stairs);
+  if (L < 1) return null;
+  const tol = Math.max(pathWidth, 3) / 2 + 2;
+  const near = [0, 0.25, 0.5, 0.75, 1].map(f => nearestAlong(pathPts, pointAlong(stairs, f * L).point));
+  if (near.some(n => n.distance > tol)) return null;
+  const a = Math.min(near[0].t, near[4].t), b = Math.max(near[0].t, near[4].t);
+  return b - a > 1e-4 ? [a, b] : null;
 };

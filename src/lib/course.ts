@@ -6,6 +6,7 @@ import type {
 , RockItem, RockKind, RockStone, OtherTees, LineSettings } from "../types";
 import { centroid, corridor, dist, nearestAlong, nearestOnSegment, pathLength, pointAlong, pointInPolygon, smoothClosed, smoothPath, subPath } from "./geom";
 import { landscapeOf } from "./landscapes";
+import { stairsSpan, structurePath } from "./structures";
 import { flyoverOf, keysAsTheyFlew } from "./flight";
 
 export const defaultStyle = (): MapStyle => ({
@@ -837,4 +838,27 @@ export const movedGroup = (doc: Pick<CourseDoc, "items" | "holes">, ids: string[
     }),
     holes: doc.holes.map(h => (whole.has(h.id) ? { ...h, doglegs: h.doglegs.map(shift) } : h))
   };
+};
+
+/** Stairs laid along paths: for each stairs on one, the path (the widest walking path or next-tee
+ * route with a width it's on) and the stretch of it they cover (0 to 1 along it), and the width
+ * their steps take (the path's, 3 ft at least); for each path or route, the stretches under stairs
+ * (a route drawn as a line included). */
+export const stairsOnPaths = (items: CourseItem[]) => {
+  const on = new Map<string, { line: LineItem; a: number; b: number; width: number }>();
+  const gaps = new Map<string, [number, number][]>();
+  const walkable = items.filter(i => i.type === "line" && (i.kind === "path" || i.kind === "walk") && i.points.length >= 2) as LineItem[];
+  for (const s of items) {
+    if (s.type !== "structure" || s.kind !== "stairs" || s.points.length < 2) continue;
+    const sp = structurePath(s);
+    for (const l of walkable) {
+      const w = l.width ?? LINE_KINDS[l.kind].width;
+      const span = stairsSpan(linePath(l), w, sp);
+      if (!span) continue;
+      gaps.set(l.id, [...(gaps.get(l.id) ?? []), span].sort((x, y) => x[0] - y[0]));
+      const was = on.get(s.id);
+      if (w > 0 && (!was || w > (was.line.width ?? LINE_KINDS[was.line.kind].width))) on.set(s.id, { line: l, a: span[0], b: span[1], width: Math.max(3, w) });
+    }
+  }
+  return { on, gaps };
 };

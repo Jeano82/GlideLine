@@ -4,9 +4,9 @@
 import { test as plain, expect as plainExpect } from "@playwright/test";
 import { test, expect, blankCourse, clickPlan, course, drag, editorState, handleCenter, screenOf } from "./fixtures";
 import { STRUCTURE_ORDER } from "../../src/constants";
-import { createArea, createBasket, createEmptyCourse, createStructure, createTee, newHole, normalizeCourse, createAmenity } from "../../src/lib/course";
+import { createArea, createBasket, createEmptyCourse, createLine, createStructure, createTee, newHole, normalizeCourse, createAmenity } from "../../src/lib/course";
 import { THEMES, renderPoster } from "../../src/lib/mapSvg";
-import { boardwalkDeck, bridgeDeck, gazeboOutline, roofOf, stairSteps } from "../../src/lib/structures";
+import { boardwalkDeck, bridgeDeck, gazeboOutline, roofOf, stairSteps, stairsSpan } from "../../src/lib/structures";
 import { roofShape } from "../../src/lib/geo/buildings";
 import type { MapTheme, StructureKind } from "../../src/types";
 
@@ -344,6 +344,59 @@ plain("a boardwalk follows the ground at its height, ramping down at the ends; s
   plainExpect(steps.length).toBeGreaterThanOrEqual(17);
   for (let i = 1; i < steps.length; i++) plainExpect(steps[i].top - steps[i - 1].top).toBeLessThan(0.62);
   for (const s of steps) plainExpect(s.top).toBeGreaterThanOrEqual(s.s1 * 0.5);
+});
+
+plain("stairs drawn along a path are on it (the stretch they cover); a few feet off it or on no path, they aren't", () => {
+  const path = [{ x: 0, y: 0 }, { x: 0, y: 100 }];
+  const span = stairsSpan(path, 5, [{ x: 0.5, y: 40 }, { x: -0.5, y: 70 }])!;
+  plainExpect(span[0]).toBeCloseTo(0.4, 2);
+  plainExpect(span[1]).toBeCloseTo(0.7, 2);
+  // (drawn top down, the same stretch)
+  const down = stairsSpan(path, 5, [{ x: 0, y: 70 }, { x: 0, y: 40 }])!;
+  plainExpect(down[0]).toBeCloseTo(0.4, 5);
+  plainExpect(down[1]).toBeCloseTo(0.7, 5);
+  plainExpect(stairsSpan(path, 5, [{ x: 6, y: 40 }, { x: 6, y: 70 }])).toBeNull();
+  plainExpect(stairsSpan(path, 5, [{ x: 0, y: 40 }, { x: 30, y: 70 }])).toBeNull();
+});
+
+/** A slope with a walking path up it, stairs along the path, and stairs on no path. */
+const stairsCourse = () => {
+  const doc = createEmptyCourse();
+  const path = createLine("path", [{ x: 300, y: 600 }, { x: 300, y: 300 }]);
+  path.id = "trail";
+  path.surface = "gravel";
+  const on = createStructure("stairs", [{ x: 301, y: 500 }, { x: 299, y: 420 }]);
+  on.id = "onPath";
+  on.width = 8;
+  const off = createStructure("stairs", [{ x: 400, y: 500 }, { x: 400, y: 440 }]);
+  off.id = "offPath";
+  doc.items.push(path, on, off);
+  return doc;
+};
+
+plain("on the printed map, stairs along a path are ticks across it; stairs on no path keep their symbol", () => {
+  const svg = renderPoster(stairsCourse(), { contours: null, hillshade: null }).svg;
+  plainExpect(svg.match(/data-structure="stairs"/g)).toHaveLength(2);
+  plainExpect(svg.match(/data-on-path="trail"/g)).toHaveLength(1);
+});
+
+test("stairs drawn along a path become its steps in 3D: its width and surface, a log at each front; the path stops under them", async ({ page }) => {
+  await blankCourse(page);
+  const doc = stairsCourse();
+  await page.evaluate(items => (window as any).__dgStore.getState().change(() => ({ items })), doc.items);
+  // (the path's own steps: treads, banks and logs; the other keeps its stone steps)
+  await expect.poll(async () => (await model(page, "onPath"))?.parts).toEqual(["bank", "log", "tread"]);
+  await expect.poll(async () => (await model(page, "offPath"))?.parts).toEqual(MATERIALS.stairs);
+  const look = await page.evaluate(() => {
+    const v = (window as any).__dgView, g = v.scene.getObjectByName("structure:onPath");
+    const tread = g.children.find((c: any) => c.name === "tread");
+    tread.geometry.computeBoundingBox();
+    const b = tread.geometry.boundingBox;
+    return { color: "#" + tread.material.color.getHexString(), across: b.max.x - b.min.x };
+  });
+  // Gravel, as the path; 5 ft wide as the path (not the stairs' own 8 ft)
+  expect(look.color).toBe("#a39a86");
+  expect(look.across).toBeCloseTo(5, 0);
 });
 
 plain("roofs: a gable has two faces, a hip four, rising to the middle", () => {

@@ -19,6 +19,9 @@ const PATH = [{ x: 1520, y: 331 }, { x: 1600, y: 331 }];
 const BY_PATH = { x: 1560, y: 320 };
 const GRASS = [{ x: 1700, y: 270 }, { x: 1790, y: 270 }, { x: 1790, y: 350 }, { x: 1700, y: 350 }];
 const IN_GRASS = { x: 1745, y: 300 };
+// (the owner's case: stairs in the middle of a next-tee route)
+const WALK = [{ x: 1480, y: 450 }, { x: 1820, y: 450 }];
+const STAIRS = [{ x: 1560, y: 451.5 }, { x: 1620, y: 449 }];
 const inBox = (p: { x: number; y: number }) => p.x >= BOX.minX && p.x <= BOX.maxX && p.y >= BOX.minY && p.y <= BOX.maxY;
 
 let page: Page;
@@ -34,7 +37,10 @@ test.beforeAll(async ({ browser }) => {
       { id: "t-path", type: "line", kind: "path", points: PATH, x: 1560, y: 331 },
       { id: "t-bypath", type: "tree", x: BY_PATH.x, y: BY_PATH.y, radius: 14, height: 40, treeType: "deciduous" },
       { id: "t-grass", type: "area", kind: "rough", points: GRASS, x: 1745, y: 310 },
-      { id: "t-ingrass", type: "tree", x: IN_GRASS.x, y: IN_GRASS.y, radius: 14, height: 40, treeType: "deciduous" }
+      { id: "t-ingrass", type: "tree", x: IN_GRASS.x, y: IN_GRASS.y, radius: 14, height: 40, treeType: "deciduous" },
+      // (a next-tee route with a width, stairs drawn along it, a little off its line and wider)
+      { id: "t-walk", type: "line", kind: "walk", points: WALK, x: 1650, y: 450, width: 5 },
+      { id: "t-stairs", type: "structure", kind: "stairs", points: STAIRS, x: 1590, y: 450, width: 7 }
     );
     // (woods an older import made from the measured trees, round the first of them, which was tied to it)
     const [tx, ty] = doc.lidar.trees[0];
@@ -113,6 +119,25 @@ test("picking in 3D: a roof in front of a tree picks the house; the path in fron
   }, [c.x, c.y] as const);
   if (spot) expect(await pickAt(spot)).toBe("t-grass");
   expect(await pickAt(await at(page, BEHIND.x, BEHIND.y, 36))).toBe("t-behind");
+});
+
+test("stairs in the middle of a next-tee route are its steps: the route's width and surface, a log at each; each picked where it's drawn", async () => {
+  await page.evaluate(() => (window as any).__dgEditor().set({ step: "design", tool: "select" }));
+  await frame(page, BOX);
+  await page.waitForTimeout(1500);
+  await draw(page, false);
+  const parts = () => page.evaluate(() => { const g = (window as any).__dgView.scene.getObjectByName("structure:t-stairs"); return g ? g.children.map((c: any) => c.name).sort() : null; });
+  await expect.poll(parts, { timeout: 20_000 }).toEqual(["bank", "log", "tread"]);
+  // (as wide as the route, on its line: not the stairs' own 7 ft, 1.5 ft off)
+  const across = await page.evaluate(() => {
+    const g = (window as any).__dgView.scene.getObjectByName("structure:t-stairs"), t = g.children.find((c: any) => c.name === "tread");
+    t.geometry.computeBoundingBox();
+    return [t.geometry.boundingBox.min.z, t.geometry.boundingBox.max.z];
+  });
+  expect(across[0]).toBeCloseTo(447.5, 0);
+  expect(across[1]).toBeCloseTo(452.5, 0);
+  expect(await pickAt(await at(page, 1590, 450, 1))).toBe("t-stairs");
+  expect(await pickAt(await at(page, 1700, 450, 0))).toBe("t-walk");
 });
 
 test("only what's drawn is picked: no tree with the trees hidden, no underbrush past where it's drawn; an area's edge picks the area, the pointer over it outlines and names it, and a picked area moves only from its edge", async () => {

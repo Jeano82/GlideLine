@@ -13,7 +13,7 @@ import { latitudeOf, sunFromOf } from "./mapLook";
 import { AMENITY_KINDS, AREA_KINDS, CIRCLE_ONE_FT, FIELD_KINDS, FT_PER_M, LINE_KINDS, STRUCTURE_KINDS, STRUCTURE_ORDER, TEE_LEVELS, TEE_ORDER } from "../constants";
 import type { AmenityItem, AreaItem, BasketItem, CourseDoc, DropZoneItem, LabelItem, LidarTree, LineItem, LineStyle, MandoItem, MapStyle, MapTheme, P, PageElementId, PageElementStyle, PaperSize, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem } from "../types";
 import { cacheDelete, cacheGet, cacheSet } from "./storage";
-import { mapLayoutOf, otherTeesAs, lengthsFrom, listsEveryTee, TEE_FADE, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE } from "./course";
+import { mapLayoutOf, otherTeesAs, lengthsFrom, listsEveryTee, TEE_FADE, throwLine, areaObEdges, beyondSides, drawnAreas, fairwayOutline, holeBaskets, isWall, linePath, obFor, obPicked, obRanges, sharedWalks, teeAim, walkRoutes, wallAsBuilt, wallDry, taglineOf, titleFontOf, amenityMarked, AMENITY_ROLE, stairsOnPaths } from "./course";
 import { boundsOf, densify, dist, nearestOnSegment, offsetPath, pathLength, pointAlong, pointInPolygon, polygonArea, rectCorners, rotatePoint, smoothPath, subPath } from "./geom";
 import { courseTotals, holeStats, isOb, isOutOfPlay, playsOf, type HoleStats } from "./holeStats";
 import { forestCanvas, forestCanvasAsync, letGoOf, paintedFrom, paintedLine, paintsAgain, paintsFromPhoto, treesOverOf, type CanopyGrid } from "./forest";
@@ -441,6 +441,7 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
       shadow: forest ? 0 : STRUCTURE_SHADOW[theme], blur: `url(#${uid}-soft)`, ink: structureInk(theme), id: uid
     };
     // Walls and stairs under decks and bridges; buildings on top
+    const stairsOn = stairsOnPaths(items).on;
     const order: StructureKind[] = ["wall", "stairs", "boardwalk", "deck", "bridge", "shelter", "building"];
     for (const st of [...structures].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))) {
       const shape = isLineKind(st.kind) ? structurePath(st) : st.points;
@@ -455,6 +456,20 @@ export const renderMapLayers = (doc: CourseDoc, view: MapView, layers: MapLayers
           const m = F.along(a.wall, a.at), h = a.width / 2, q = (sx: number, d: number) => ({ x: m.x + w.dir.x * sx + w.out.x * d, y: m.y + w.dir.y * sx + w.out.y * d });
           const pts = [q(-h, 0), q(h, 0), q(h, a.depth), q(-h, a.depth)];
           out.push(`<g opacity="${dim(st.holeId, st.alsoHoles)}">${roof === "own" ? structureSymbol("building", pts, 0, 8, "shed", { ...draw, id: `${uid}-a${a.id}`, ink }, { pitch: 0.25 }) : a.kind === "patio" ? `<polygon points="${pts.map(p => `${n(p.x)},${n(p.y)}`).join(" ")}" fill="${ink.stone}" stroke="${ink.casing}" stroke-width="${n(px(0.5))}" stroke-opacity="0.6"/>` : structureSymbol("deck", pts, 0, 2, "flat", { ...draw, id: `${uid}-a${a.id}`, ink })}</g>`);
+        }
+      }
+      // (stairs laid along a path are the path's own steps: a log across it at each step, the
+      // path's surface between, as in 3D)
+      if (st.kind === "stairs") {
+        const on = stairsOn.get(st.id);
+        if (on) {
+          const W = forest ? paintedLine(on.line, view.scale).width : Math.max(on.line.width ?? LINE_KINDS[on.line.kind].width, px(2.2));
+          const run = subPath(linePath(on.line), on.a, on.b);
+          const tread = Math.max(1.4, px(1.6)), log = Math.max(0.4, px(0.45));
+          const paved = on.line.surface === "paved";
+          // (the path itself is drawn already, under them: each step's edge across it, darker)
+          out.push(`<g opacity="${dim(st.holeId, st.alsoHoles)}" data-structure="stairs" data-on-path="${on.line.id}"><path d="${pathD(run)}" fill="none" stroke="${paved ? "#6f6a60" : "#5a4632"}" stroke-opacity="${paved ? 0.5 : 0.72}" stroke-width="${n(W * 0.86)}" stroke-dasharray="${n(log)} ${n(tread - log)}"/></g>`);
+          continue;
         }
       }
       out.push(`<g opacity="${dim(st.holeId, st.alsoHoles)}">${structureSymbol(st.kind, shape, structureWidth(st), structureHeight(st), structureRoof(st), { ...draw, id: `${uid}-s${st.id}`, ink }, { pitch: st.roofPitch, across: st.ridgeAcross })}</g>`);

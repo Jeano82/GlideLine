@@ -10,11 +10,13 @@ import * as THREE from "three";
 import CameraControls from "camera-controls";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { Sky } from "three/examples/jsm/objects/Sky.js";
 import { INK, MANDO, RESTRICTED, amenitySymbol, dropZoneSymbol, symbolSvg } from "../lib/symbols";
 import { AMENITY_KINDS, AREA_KINDS, CIRCLE_ONE_FT, EYE_HEIGHT_FT, LINE_KINDS, OBJECT_ELEVATION_OFFSET, PATH_SURFACES, STAND_HERE, STAND_NEAR_FT, STRUCTURE_KINDS, TEE_LEVELS, clamp, ROCK_KINDS, ROCK_LOOKS, stoneShown, STEEP_NEVER } from "../constants";
-import { FAIRWAY_STATIONS, wallThick, bendOwner, beyondSides, areaObEdges, areaRing, isRing, ringStretch, sharedWalks, teeLines, walkRoutes, autoWalks, areaCurves, areaPath, basketFor, basketHoles, curves, fairwayOutline, mergeStretches, obFor, obPicked, obRanges, widthAlong, widthFactors, widthsWithEnd, widthsWithPoint, widthsWithout, widthVaries, holeLabel, fairwayShiftAt, fairwayWidthAt, linePath, stationsOf, withStation, withoutStation, holeBaskets, holeNumber, holeTees, teeAim, throwLine, amenityMarked, lineLoops } from "../lib/course";
+import { FAIRWAY_STATIONS, wallThick, bendOwner, beyondSides, areaObEdges, areaRing, isRing, ringStretch, sharedWalks, teeLines, walkRoutes, autoWalks, areaCurves, areaPath, basketFor, basketHoles, curves, fairwayOutline, mergeStretches, obFor, obPicked, obRanges, widthAlong, widthFactors, widthsWithEnd, widthsWithPoint, widthsWithout, widthVaries, holeLabel, fairwayShiftAt, fairwayWidthAt, linePath, stationsOf, withStation, withoutStation, holeBaskets, holeNumber, holeTees, teeAim, throwLine, amenityMarked, lineLoops, stairsOnPaths } from "../lib/course";
 import { boundsOf, centroid, dist, distanceToPath, inBounds, nearestAlong, offsetPath, pathLength, pointAlong, pointBoundsGap, pointInPolygon, polygonArea, simplify, smoothPath, subPath } from "../lib/geom";
 import { isOutOfPlay, parForDistance } from "../lib/holeStats";
 import { heightAt } from "../lib/terrainGrid";
@@ -54,7 +56,7 @@ import { createFieldGround, createFieldProps, createHedge, createPowerLine } fro
 import { LEAGUES, cornerFrame, fieldInks, fieldPartAt, fieldPartShape, fieldPlan } from "../lib/fieldPlan";
 import { fieldHome, fieldKeepsTreesOut, fieldKindOf, fieldOutline, isBallField } from "../lib/fields";
 import { ADDON_LABEL, addOnEnds, addOnLevels, addOnRoof, buildingFrame, maxSetIn, nearestAddOnSide, OPENING_LABEL, ownWall, wallName, wallsAfter, type Frame } from "../lib/buildingParts";
-import { isLineKind, orientedBox, roofFor, structureBounds, structureHeight, structurePath, structureWidth, turnShape } from "../lib/structures";
+import { isLineKind, orientedBox, roofFor, stairSteps, structureBounds, structureHeight, structurePath, structureWidth, turnShape } from "../lib/structures";
 import type { AddOn, AmenityItem, AmenityKind, AreaItem, BasketItem, CourseItem, FlyKey, Hole, LabelItem, LineItem, MandoItem, RockItem, StructureItem, TeeItem, TeeLevel, TreeItem, BrushKind, PathTier, FieldPart } from "../types";
 import { Ground } from "./ground";
 import { grassMaps, grassTerrain } from "./grassMaps";
@@ -3483,8 +3485,9 @@ export class CourseView {
 
   // ------------------------------------------------------------------ fat lines
 
-  private fatLine(pts: THREE.Vector3[], color: string, widthPx: number, opts: { dashed?: number; opacity?: number; depthTest?: boolean; order?: number } = {}) {
-    const geo = new LineGeometry();
+  private fatLine(pts: THREE.Vector3[], color: string, widthPx: number, opts: { dashed?: number; opacity?: number; depthTest?: boolean; order?: number; pairs?: boolean } = {}) {
+    // (pairs: each two points a line of its own)
+    const geo = opts.pairs ? new LineSegmentsGeometry() : new LineGeometry();
     geo.setPositions(pts.flatMap(p => [p.x, p.y, p.z]));
     const mat = new LineMaterial({
       color: new THREE.Color(color).getHex(),
@@ -3501,7 +3504,7 @@ export class CourseView {
     lineMats.add(mat);
     const origDispose = mat.dispose.bind(mat);
     mat.dispose = () => { lineMats.delete(mat); origDispose(); };
-    const line = new Line2(geo, mat);
+    const line = opts.pairs ? new LineSegments2(geo, mat) : new Line2(geo as LineGeometry, mat);
     if (opts.dashed) line.computeLineDistances();
     line.renderOrder = opts.order ?? 3;
     line.raycast = () => {};
@@ -4387,6 +4390,11 @@ export class CourseView {
         return woods;
       }, this.itemsGroup, true);
     }
+    // Stairs laid along a path: the path gives way to them (its strip, its dashes), and they take
+    // its line, width and surface (the widest path they're on)
+    const { on: stairsOn, gaps: pathGaps } = stairsOnPaths(course.items);
+    const pathColor = (l: LineItem) => (l.surface && l.surface !== "dirt" ? PATH_SURFACES[l.surface].color : null) ?? (l.kind === "path" || l.width ? st.path : LINE_KINDS[l.kind].color);
+    const pathScan = (l: LineItem) => ({ gravel: "gravel", woodchips: "chips", paved: "concrete", grass: "grass" } as Record<string, SurfaceLayer>)[l.surface ?? ""] ?? "dirt";
     // Lines
     for (const l of course.items.filter(i => i.type === "line") as LineItem[]) {
       if (painted && (l.kind === "path" || l.kind === "road" || l.kind === "walk") && l.ob !== true) continue;
@@ -4402,11 +4410,17 @@ export class CourseView {
       }).filter(o => o.piece.length >= 2) : [];
       // (a dry stone wall that meets another wall stops at its face)
       const run = l.kind === "wall" && l.wallStyle !== "mortared" && l.points.length >= 2 ? wallRun(l, this.shapeOf(l).pts, course.items) : null;
-      put(`line:${l.id}`, JSON.stringify([run && [run.pts[0], run.pts[run.pts.length - 1], run.butt], l.points, l.straight, l.kind, width, l.widths, hv, c, l.ob, l.obToward, l.kind === "stream" ? this.waterShore(l.points) : 0, obParts.map(o => [o.a, o.b, o.sides]), st.pathOrder, l.fenceStyle, l.fenceHeight, l.hazard, l.wallStyle, l.stone, l.moss, l.lichen, l.seed]), () => {
+      const gaps = pathGaps.get(l.id) ?? [];
+      put(`line:${l.id}`, JSON.stringify([gaps, gaps.length ? hv : 0, run && [run.pts[0], run.pts[run.pts.length - 1], run.butt], l.points, l.straight, l.kind, width, l.widths, hv, c, l.ob, l.obToward, l.kind === "stream" ? this.waterShore(l.points) : 0, obParts.map(o => [o.a, o.b, o.sides]), st.pathOrder, l.fenceStyle, l.fenceHeight, l.hazard, l.wallStyle, l.stone, l.moss, l.lichen, l.seed]), () => {
         const g = new THREE.Group();
         const pts = this.shapeOf(l).pts;
         // (wider or narrower along the way: a creek that opens out)
         const along = widthAlong(l, width);
+        // (its stretches between stairs on it, each tucked a little under the stairs' ends)
+        const tuck = 0.3 / (pathLength(pts) || 1), pieces: [number, number][] = [];
+        let from = 0;
+        for (const [a, b] of gaps) { if (a > from) pieces.push([from, Math.min(1, a + tuck)]); from = Math.max(from, b - tuck); }
+        if (from < 1) pieces.push([from, 1]);
         // A hazard: the hazard's dashed edge along it (either side of a creek, road or path)
         if (l.hazard === true && l.kind !== "ob" && pts.length >= 2) {
           for (const side of width > 0 ? [1, -1] : [0]) {
@@ -4446,9 +4460,9 @@ export class CourseView {
             this.shadowsDirty = true;
             g.add(wall);
           }
-        } else if (width > 0 && l.points.length >= 2) {
+        } else if (width > 0 && l.points.length >= 2) for (const [a, b] of pieces) {
           const ribbon = new THREE.Mesh(
-            drapedRibbon(pts, along, (x, y) => this.h(x, y), Math.max(3, doc.gridSize / 2), 0.18),
+            drapedRibbon(subPath(pts, a, b), u => along(a + (b - a) * u), (x, y) => this.h(x, y), Math.max(3, doc.gridSize / 2), 0.18),
             l.kind === "stream" ? waterMaterial(c, ...this.waterShore(l.points)) : this.surfaceMaterial(c, l.kind === "road" ? "asphalt" : l.kind === "path" || l.kind === "walk" ? ({ gravel: "gravel", woodchips: "chips", paved: "concrete", grass: "grass" } as Record<string, SurfaceLayer>)[l.surface ?? ""] ?? "dirt" : null)
           );
           // (walks to the next hole over every other path)
@@ -4458,7 +4472,7 @@ export class CourseView {
           ribbon.receiveShadow = true;
           g.add(ribbon);
         } else {
-          g.add(this.fatLine(this.drapeLine(pts, l.kind === "walk" ? LIFT + 0.15 : LIFT), c, l.kind === "ob" ? 3.5 : l.kind === "power" ? 1.4 : 2.5, { order: l.kind === "walk" ? 6 : 5, dashed: l.kind === "walk" ? 5 : l.kind === "fence" ? 2 : undefined, opacity: l.kind === "power" ? 0.8 : undefined }));
+          for (const [a, b] of pieces) g.add(this.fatLine(this.drapeLine(subPath(pts, a, b), l.kind === "walk" ? LIFT + 0.15 : LIFT), c, l.kind === "ob" ? 3.5 : l.kind === "power" ? 1.4 : 2.5, { order: l.kind === "walk" ? 6 : 5, dashed: l.kind === "walk" ? 5 : l.kind === "fence" ? 2 : undefined, opacity: l.kind === "power" ? 0.8 : undefined }));
         }
         // (a power line's poles and wires overhead; a hedge's row of bushes)
         if (l.kind === "power") { g.add(createPowerLine(pts, (x, y) => this.h(x, y), l.fenceHeight ?? meta.height ?? 30)); this.shadowsDirty = true; }
@@ -4466,7 +4480,17 @@ export class CourseView {
         // (a fence stands up along its line: posts and rails, boards, or chain link)
         if (l.kind === "fence") { const fence = createFence(pts, (x, y) => this.h(x, y), l.fenceHeight ?? 4, l.fenceStyle ?? "rail"); this.shadowsDirty = true; g.add(fence); }
         // (a walk with a width: its dashes along the middle too)
-        if (l.kind === "walk" && width > 0) g.add(this.fatLine(this.drapeLine(pts, LIFT + 0.15), "#e2e8f0", 1.6, { dashed: 2.5, opacity: 0.85, order: 6 }));
+        if (l.kind === "walk" && width > 0) for (const [a, b] of pieces) g.add(this.fatLine(this.drapeLine(subPath(pts, a, b), LIFT + 0.15), "#e2e8f0", 1.6, { dashed: 2.5, opacity: 0.85, order: 6 }));
+        // (a walk carries on over the stairs, up and down their steps)
+        if (l.kind === "walk") for (const [a, b] of gaps) {
+          // (a short dash on each tread)
+          const on = subPath(pts, a, b), dashes: THREE.Vector3[] = [];
+          for (const s of stairSteps(on, this.standGround)) {
+            const m = Math.min(0.35, (s.s1 - s.s0) / 4), q0 = pointAlong(on, s.s0 + m).point, q1 = pointAlong(on, s.s1 - m).point;
+            dashes.push(new THREE.Vector3(q0.x, s.top + 0.08, q0.y), new THREE.Vector3(q1.x, s.top + 0.08, q1.y));
+          }
+          if (dashes.length) g.add(this.fatLine(dashes, width > 0 ? "#e2e8f0" : c, width > 0 ? 1.6 : 2.5, { opacity: width > 0 ? 0.85 : undefined, order: 6, pairs: true }));
+        }
         return g;
       });
     }
@@ -4474,8 +4498,16 @@ export class CourseView {
     // at real size on the ground (each one rebuilt only when it or the ground changes)
     for (const st of course.items.filter(i => i.type === "structure") as StructureItem[]) {
       // (rebuilt on any change to it: its shape, size, roof, look or colors)
-      put(`struct:${st.id}`, JSON.stringify([{ ...st, label: undefined, locked: undefined }, hv]), () => {
-        const model = createStructure(st, this.standGround);
+      const onPath = st.kind === "stairs" ? stairsOn.get(st.id) : undefined;
+      put(`struct:${st.id}`, JSON.stringify([{ ...st, label: undefined, locked: undefined }, hv, onPath && [onPath.a, onPath.b, onPath.width, onPath.line.points, onPath.line.straight, onPath.line.surface, pathColor(onPath.line)]]), () => {
+        const model = createStructure(st, this.standGround, onPath && { pts: subPath(this.shapeOf(onPath.line).pts, onPath.a, onPath.b), width: onPath.width, surface: onPath.line.surface ?? "dirt" });
+        // (trail steps' treads in the path's own surface)
+        if (onPath) model.traverse(o => {
+          if (!(o instanceof THREE.Mesh)) return;
+          if (o.name === "tread") o.material = this.treadMaterial(pathColor(onPath.line), pathScan(onPath.line));
+          // (the banks: the same ground, darker, as earth at the side of a step)
+          if (o.name === "bank") o.material = this.treadMaterial(new THREE.Color(pathColor(onPath.line)).multiplyScalar(0.42).getStyle(), onPath.line.surface === "paved" ? "concrete" : "dirt");
+        });
         model.traverse(o => { o.userData.itemId = st.id; });
         this.shadowsDirty = true;
         return model;
@@ -4712,6 +4744,13 @@ export class CourseView {
   }
 
   /** A path's or road's material: its color, and up close the scan of what it's made of. */
+  /** A step's tread in a path's surface: solid, standing above the ground. */
+  private treadMaterial(color: string, scan: SurfaceLayer) {
+    const m = new THREE.MeshLambertMaterial({ color });
+    addSurfaceDetail(m, this.ground.detail, layerOf(scan), scan === "grass" ? 0.7 : 1);
+    return m;
+  }
+
   private surfaceMaterial(color: string, scan: SurfaceLayer | null) {
     const m = new THREE.MeshLambertMaterial({ color, transparent: true, opacity: 1, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
     if (scan) addSurfaceDetail(m, this.ground.detail, layerOf(scan), scan === "grass" ? 0.7 : 1);

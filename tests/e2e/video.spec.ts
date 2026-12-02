@@ -321,6 +321,138 @@ test("where the browser encodes H.264, the video is an MP4", async ({ page }) =>
   expect(data.includes(Buffer.from("avcC"))).toBe(true);
 });
 
+/** The browser's video encoder, standing in for a graphics card's: the browser's own (asked for
+ * with prefer-software) works as it is; any other breaks at its 5th frame, the way `how` says:
+ * "fails" (an error of its own, as Chrome's "Encoder failure.") or "hangs" (takes no more frames
+ * and gives nothing back, no error). */
+const brokenCardEncoder = async (page: Page, how: "fails" | "hangs") => {
+  await page.addInitScript(how => {
+    const w = window as any;
+    const Real = w.VideoEncoder;
+    class StandIn {
+      static isConfigSupported(c: any) { return Real.isConfigSupported(c); }
+      private real: any;
+      private card = true;
+      private n = 0;
+      private held = 0;
+      private broken = false;
+      constructor(private init: { output: (chunk: unknown, meta?: unknown) => void; error: (e: unknown) => void }) {
+        this.real = new Real({ output: (c: unknown, m: unknown) => this.init.output(c, m), error: (e: unknown) => this.init.error(e) });
+      }
+      get state() { return this.broken ? "closed" : this.real.state; }
+      get encodeQueueSize() { return this.real.encodeQueueSize + this.held; }
+      configure(c: any) { this.card = c.hardwareAcceleration !== "prefer-software"; this.real.configure(c); }
+      encode(frame: any, opts: any) {
+        if (this.card && ++this.n >= 5) {
+          if (this.broken) return;
+          w.__broke = (w.__broke ?? 0) + 1;
+          if (how === "hangs") { this.held++; return; }
+          this.broken = true;
+          this.real.close();
+          setTimeout(() => this.init.error(new DOMException("Encoder failure.", "EncodingError")));
+          return;
+        }
+        this.real.encode(frame, opts);
+      }
+      flush() { return this.real.flush(); }
+      close() { if (this.real.state !== "closed") this.real.close(); }
+      addEventListener(type: string, fn: any, o?: any) { this.real.addEventListener(type, fn, o); }
+      removeEventListener(type: string, fn: any, o?: any) { this.real.removeEventListener(type, fn, o); }
+    }
+    w.VideoEncoder = StandIn;
+  }, how);
+  await page.reload();
+};
+
+test("a graphics card's encoder that fails mid-video: made again with the browser's own, as a WebM", async ({ page }) => {
+  test.setTimeout(240_000);
+  await brokenCardEncoder(page, "fails");
+  await twoHoles(page, [160, 90]);
+  await watchToasts(page);
+  await page.getByRole("button", { name: "4 Export" }).click();
+  await videoHoles(page, "1");
+  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 200_000 }), page.getByTestId("video-record").click()]);
+  expect(await page.evaluate(() => (window as any).__broke)).toBe(1);
+  // (it once showed the bare "Encoder failure." and made no video)
+  expect(await toasts(page)).toMatch(/video encoder \(VP9\) failed at frame \d+ of /);
+  expect(await toasts(page)).toContain("so the video is being made again with the browser's own encoder, as a WebM file.");
+  expect(download.suggestedFilename()).toBe("new-disc-golf-course-hole-1-flyover.webm");
+  const data = readFileSync((await download.path())!);
+  expect(kindOf(data)).toBe("webm");
+  const video = await probe(page, data, "video/webm");
+  expect(video.duration).toBeGreaterThan(flightClock(6, true).play + VIDEO_HOLD.intro);
+});
+
+test("cancel while the encoder takes no frames: stopped at once, with nothing said about making it again", async ({ page }) => {
+  test.setTimeout(180_000);
+  await brokenCardEncoder(page, "hangs");
+  await twoHoles(page, [160, 90]);
+  await watchToasts(page);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await page.getByRole("button", { name: "4 Export" }).click();
+  await videoHoles(page, "1");
+  await page.getByTestId("video-record").click();
+  // (stuck: the frames past the 5th wait on the encoder)
+  await expect.poll(() => page.evaluate(() => (window as any).__broke ?? 0), { timeout: 120_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(1000);
+  const asked = Date.now();
+  await page.getByTestId("video-cancel").click();
+  // (it once waited out the 12 s the encoder gets, then said the video was being made again)
+  await expect(page.getByTestId("video-progress")).toBeHidden({ timeout: 4000 });
+  expect(Date.now() - asked).toBeLessThan(4000);
+  await expect.poll(() => toasts(page), { timeout: 10_000 }).toContain("Cancelled: Flyover video of hole 1.");
+  await page.waitForTimeout(13_000);
+  expect(await toasts(page)).not.toContain("made again");
+  expect(await toasts(page)).not.toContain("couldn't be made");
+  expect(downloads).toBe(0);
+});
+
+test("graphics taken away mid-video: it waits, then goes on from the same frame once they're back", async ({ page }) => {
+  test.setTimeout(240_000);
+  // (the map's own graphics, to take away as a browser short of memory does)
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__gls = [];
+    const get = HTMLCanvasElement.prototype.getContext;
+    (HTMLCanvasElement.prototype as any).getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+      const c = (get as any).call(this, kind, ...rest);
+      if (c && kind === "webgl2" && !w.__gls.includes(c)) w.__gls.push(c);
+      return c;
+    };
+  });
+  await page.reload();
+  await twoHoles(page, [160, 90]);
+  await watchToasts(page);
+  await page.getByRole("button", { name: "4 Export" }).click();
+  // (both holes: time to take the graphics away part way)
+  await videoHoles(page, "all");
+  const downloading = page.waitForEvent("download", { timeout: 200_000 });
+  await page.getByTestId("video-record").click();
+  const at = async () => Number(await page.getByTestId("video-progress").getAttribute("aria-valuenow"));
+  await expect.poll(at, { timeout: 120_000 }).toBeGreaterThan(20);
+  const lost = await page.evaluate(() => {
+    const gl = ((window as any).__gls as WebGL2RenderingContext[]).filter(g => (g.canvas as HTMLCanvasElement).isConnected).sort((a, b) => b.canvas.width * b.canvas.height - a.canvas.width * a.canvas.height)[0];
+    const ext = gl?.getExtension("WEBGL_lose_context");
+    ext?.loseContext();
+    (window as any).__lose = ext;
+    return !!ext;
+  });
+  expect(lost).toBe(true);
+  // Waiting: no frames go in while they're gone (it once put the last picture in, over and over)
+  await page.waitForTimeout(800);
+  const a = await at();
+  await page.waitForTimeout(1200);
+  expect(await at()).toBe(a);
+  expect(a).toBeLessThan(100);
+  await page.evaluate(() => (window as any).__lose.restoreContext());
+  const download = await downloading;
+  await expect.poll(() => toasts(page), { timeout: 30_000 }).toContain("Flyover video saved:");
+  expect(await toasts(page)).not.toContain("stopped");
+  const data = readFileSync((await download.path())!);
+  expect(kindOf(data)).not.toBe("?");
+});
+
 plain("video codecs: the H.264 and VP9 level fits the size and frame rate", () => {
   plainExpect(avcCodec(1920, 1080, 30)).toBe("avc1.640028");
   plainExpect(avcCodec(1920, 1080, 60)).toBe("avc1.64002a");

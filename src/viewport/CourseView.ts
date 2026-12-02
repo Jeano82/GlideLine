@@ -242,6 +242,8 @@ const idOfGrid = (g: object) => {
 
 /** The longest a flyover waits for the course to load before it flies anyway. */
 const FLY_WAIT_MS = 15_000;
+/** The longest a video waits (with its tab in front) for graphics the browser took away. */
+const GRAPHICS_BACK_MS = 60_000;
 // Whether three.js's loaders still have textures on their way
 let loadingTextures = 0;
 THREE.DefaultLoadingManager.onStart = () => { loadingTextures++; };
@@ -2426,13 +2428,33 @@ export class CourseView {
       if (!paths.has(id)) paths.set(id, this.flightPath(id));
       return paths.get(id) ?? null;
     };
+    // (graphics taken away: three draws nothing and the read leaves the last picture, so a frame
+    // then is no frame. Back: once the frame loop has made the shadows, sky and shaders again)
+    const lost = () => this.lostAt > 0 || gl.isContextLost();
     return {
       duration: id => path(id)?.play ?? 0,
       prepare: id => this.updateDetail(id, true),
-      draw: (id, t, out): FrameInfo => {
+      regained: () => new Promise<void>((resolve, reject) => {
+        // (time counted only with the tab in front: a tab in the background may get them back
+        // only once it's looked at)
+        let waited = 0, last = performance.now();
+        const check = () => {
+          const now = performance.now();
+          if (!document.hidden) waited += now - last;
+          last = now;
+          if (!open) return resolve();
+          if (this.disposed) return reject(new Error("The map stopped drawing, so the video stopped. Make it again once the map shows."));
+          if (!lost() && !this.restored) return resolve();
+          if (waited > GRAPHICS_BACK_MS) return reject(new Error("The graphics stopped drawing and didn't come back, so the video stopped. Closing other tabs and apps may help. Then make the video again."));
+          setTimeout(check, 100);
+        };
+        check();
+      }),
+      draw: (id, t, out): FrameInfo | null => {
         const p = path(id);
         if (!p) throw new Error("That hole can't be flown over.");
         if (this.disposed || !this.doc) throw new Error("The map view closed.");
+        if (lost() || this.restored) return null;
         const cam = this.povCam;
         const saved = { fly: this.fly, hole: this.povHole, look: this.povLook, pos: cam.position.clone(), quat: cam.quaternion.clone(), fov: cam.fov, aspect: cam.aspect, near: cam.near, far: cam.far };
         let info: FrameInfo = { basket: null, toBasket: 0 };
@@ -2459,6 +2481,8 @@ export class CourseView {
           Object.assign(cam, { fov: saved.fov, aspect: saved.aspect, near: saved.near, far: saved.far });
           cam.updateProjectionMatrix();
         }
+        // (taken away while it was drawn: what was read isn't this frame)
+        if (lost()) return null;
         // WebGL reads the bottom row first; the picture is opaque
         const row = width * 4;
         for (let y = 0; y < height; y++) out.set(raw.subarray((height - 1 - y) * row, (height - y) * row), y * row);

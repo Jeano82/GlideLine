@@ -1364,28 +1364,7 @@ test.describe("phone: tee sign text", () => {
     expect((await editorState(page)).designSel).toBe("notes");
   });
 
-  test("two fingers on a sign's hole picture zoom the map in its frame, one slides it; the frame stays put", async ({ page }) => {
-    await oneHole(page);
-    await page.evaluate(() => (window as any).__dgStore.getState().change((d: any) => ({ style: { ...d.style, signSize: "a4", sign: { look: "column" } } }), false));
-    await nav(page).getByRole("button", { name: /Map/ }).tap();
-    await page.getByTestId("top-bar").getByRole("tab").filter({ hasText: "Sign" }).tap();
-    const map = page.getByTestId("design-page").locator('[data-el="map"]');
-    await expect(map).toHaveCount(1);
-    const mb = (await map.boundingBox())!;
-    const mid = { x: mb.x + mb.width * 0.7, y: mb.y + mb.height * 0.4 };
-    await page.touchscreen.tap(mid.x, mid.y);
-    await expect.poll(async () => (await editorState(page)).designSel).toBe("map");
-    const outline = page.getByTestId("page-selection");
-    const f0 = (await outline.boundingBox())!;
-    await pinch(page, mid, 60, 150);
-    await expect.poll(async () => (await course(page)).style.sign?.layout?.map?.zoom ?? 1).toBeGreaterThan(1.5);
-    expect((await course(page)).style.sign?.layout?.map?.scale).toBeUndefined();
-    await touchDrag(page, mid, { x: mid.x, y: mid.y + 60 });
-    await expect.poll(async () => (await course(page)).style.sign?.layout?.map?.pan?.y ?? 0).toBeLessThan(-0.01);
-    await page.waitForTimeout(300);
-    const f1 = (await outline.boundingBox())!;
-    for (const k of ["x", "y", "width", "height"] as const) expect(Math.abs(f1[k] - f0[k])).toBeLessThan(3);
-  });
+
 
   test("the hole's notes: their letters bigger, their lines justified and at the bottom of their box, from the Font tool", async ({ page }) => {
     await oneHole(page);

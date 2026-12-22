@@ -1,5 +1,5 @@
 // Making course documents and items, and finding a hole's parts.
-import { CIRCLE_ONE_FT, DEFAULT_CANVAS, DEFAULT_FAIRWAY_FT, DEFAULT_PAD, LINE_KINDS, PIN_POSITIONS, STRUCTURE_KINDS, TEE_ORDER, TREE_COLORS, STEEP_ROCK, generateId, AMENITY_KINDS, ROCK_KINDS } from "../constants";
+import { CIRCLE_ONE_FT, DEFAULT_CANVAS, DEFAULT_FAIRWAY_FT, DEFAULT_PAD, LINE_KINDS, PIN_POSITIONS, STRUCTURE_KINDS, TEE_LEVELS, TEE_ORDER, TREE_COLORS, STEEP_ROCK, generateId, AMENITY_KINDS, ROCK_KINDS } from "../constants";
 import type {
   AmenityItem, AmenityKind, AreaItem, AreaKind, BasketItem, CourseDoc, CourseItem, CourseRules, DropZoneItem, Hole, LabelItem,
   Layout, LineItem, LineKind, MandoItem, MapStyle, P, PinPosition, StructureItem, StructureKind, TeeItem, TeeLevel, TreeItem
@@ -553,7 +553,65 @@ export const basketFor = (doc: Pick<CourseDoc, "items">, holeId: string, pin?: P
   return baskets.find(b => b.position === pin) ?? baskets[0] ?? null;
 };
 
-export const activeLayout = (doc: Pick<CourseDoc, "layouts" | "activeLayout">) => doc.layouts.find(l => l.id === doc.activeLayout) ?? doc.layouts[0];
+/** A layout the course has without anyone making it: its id is its tee color's. */
+const TEE_LAYOUT = "layout-tee-";
+const layoutsMemo = new WeakMap<object, { layouts: Layout[]; all: Layout[] }>();
+/** Every way to play the course: the layouts made, and one for each tee color with pads that none
+ * of them plays (named for its color, to the first layout's pin), so every tee has its layout to
+ * pick. The layout a new course starts with reads as its tee color beside them. They're kept with
+ * the course once one is picked or changed (`withTeeLayouts`); until then nothing printed counts
+ * them, so a course made before prints as it did. */
+export const layoutsOf = (doc: Pick<CourseDoc, "layouts"> & { items?: CourseItem[] }): Layout[] => {
+  const items = doc.items;
+  if (!items) return doc.layouts;
+  const hit = layoutsMemo.get(items);
+  if (hit && hit.layouts === doc.layouts) return hit.all;
+  const levels = TEE_ORDER.filter(l => items.some(i => i.type === "tee" && i.level === l));
+  const at = (l: TeeLevel) => TEE_ORDER.indexOf(l);
+  // (the color a layout plays: its own, else the nearest there is, as teeFor picks it)
+  const plays = (want: TeeLevel) => [...levels].sort((a, b) => Math.abs(at(a) - at(want)) - Math.abs(at(b) - at(want)) || at(a) - at(b))[0] ?? want;
+  const taken = new Set(doc.layouts.map(l => plays(l.tee)));
+  const free = levels.filter(l => !taken.has(l));
+  let all = doc.layouts;
+  if (free.length) {
+    const first: Layout | undefined = doc.layouts[0];
+    const idOf = (l: TeeLevel) => { let id = TEE_LAYOUT + l; while (doc.layouts.some(x => x.id === id)) id += "-2"; return id; };
+    const made = free.map((l): Layout => ({ id: idOf(l), name: TEE_LEVELS[l].label, tee: l, pin: first?.pin ?? "A" }));
+    const start = doc.layouts.length === 1 && first.id === "layout-main" && first.name === "Main";
+    all = start ? [{ ...first, name: TEE_LEVELS[plays(first.tee)].label }, ...made].sort((a, b) => at(plays(a.tee)) - at(plays(b.tee))) : [...doc.layouts, ...made];
+  }
+  layoutsMemo.set(items, { layouts: doc.layouts, all });
+  return all;
+};
+export const activeLayout = (doc: Pick<CourseDoc, "layouts" | "activeLayout"> & { items?: CourseItem[] }) => {
+  const all = layoutsOf(doc);
+  return all.find(l => l.id === doc.activeLayout) ?? all[0];
+};
+/** What changes to keep every tee's layout with the course (nothing, where they all are): the
+ * layouts, and the course map keeps the one it showed. */
+export const withTeeLayouts = (doc: CourseDoc): { layouts?: Layout[]; style?: MapStyle } => {
+  const all = layoutsOf(doc);
+  if (all === doc.layouts) return {};
+  return { layouts: all, ...(doc.style.mapLayout ? {} : { style: { ...doc.style, mapLayout: activeLayout(doc).id } }) };
+};
+/** A hole's own sign or page settings without the ones just set for every hole (`keys`; of a
+ * sign's shown parts, only `parts`): the hole follows the course's again, so every hole is as the
+ * panel says. The same object where it has none of them; undefined once nothing of its own is left. */
+export const followAll = <T extends object>(own: T | undefined, keys: string[], parts: string[] = []): T | undefined => {
+  if (!own) return own;
+  const o = own as Record<string, unknown>, show = o.show as Record<string, unknown> | undefined;
+  const drop = keys.filter(k => k !== "show" && k in o), dropParts = show ? parts.filter(p => p in show) : [];
+  if (!drop.length && !dropParts.length) return own;
+  const out: Record<string, unknown> = { ...o };
+  for (const k of drop) delete out[k];
+  if (show && dropParts.length) {
+    const s = { ...show };
+    for (const p of dropParts) delete s[p];
+    if (Object.keys(s).length) out.show = s;
+    else delete out.show;
+  }
+  return Object.keys(out).length ? (out as T) : undefined;
+};
 /** The settings that say how throw lines are drawn. */
 export const LINE_KEYS = ["lineLook", "lineStyles", "linesMeet", "lineWeight", "arrowLook", "arrowSize", "lineEnd", "lineBends"] as const;
 /** A style's line settings, all of them. */
@@ -578,7 +636,8 @@ export const listsEveryTee = (doc: CourseDoc) => fullOf.has(doc);
  * keep them with `allLengths`). `pads` false: no tee pads drawn at all. */
 export const otherTeesAs = (doc: CourseDoc, layout: Layout | undefined, t: TeesShown): CourseDoc => {
   const colors = t.pads !== false && t.colors?.length ? new Set(t.colors) : null;
-  const mode = colors ? undefined : t.mode;
+  // (the tees picked, faded where they're asked to be: Choose tees with Alternates faded)
+  const mode = colors ? (t.mode === "faded" ? "faded" : undefined) : t.mode;
   const style = { ...doc.style, otherTees: mode === "faded" || mode === "hidden" ? mode : undefined, otherTeeFade: t.fade, teePads: t.pads === false ? false : undefined };
   if (mode !== "hidden" && !colors) return { ...doc, style };
   const keep = new Set(doc.holes.map(h => teeFor(doc, h.id, layout?.tee)?.id));
@@ -588,7 +647,7 @@ export const otherTeesAs = (doc: CourseDoc, layout: Layout | undefined, t: TeesS
   return out;
 };
 /** The layout the course map draws as its main line: its own, else the one Design is on. */
-export const mapLayoutOf = (doc: Pick<CourseDoc, "layouts" | "activeLayout" | "style">) => doc.layouts.find(l => l.id === doc.style.mapLayout) ?? activeLayout(doc);
+export const mapLayoutOf = (doc: Pick<CourseDoc, "layouts" | "activeLayout" | "style"> & { items?: CourseItem[] }) => layoutsOf(doc).find(l => l.id === doc.style.mapLayout) ?? activeLayout(doc);
 
 /** The throw line of a hole: tee, its doglegs (the tee's own, where it has them, else the hole's
  * still ahead of it), basket. */

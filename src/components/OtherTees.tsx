@@ -3,12 +3,12 @@
 // controls on the course map, the tee signs, the hole pages and Export, on a computer and a phone.
 import { useContext } from "react";
 import { TEE_ORDER } from "../constants";
-import { mapLayoutOf, activeLayout } from "../lib/course";
+import { mapLayoutOf, activeLayout, layoutsOf } from "../lib/course";
 import { mainLevelOf, teeColorOf } from "../lib/mapSvg";
 import { Lock } from "lucide-react";
 import { teeName } from "../lib/teeSign";
-import { pickLayout } from "../state/actions";
-import { changeDoc, useCourse } from "../state/course";
+import { pickLayout, pickMapLayout } from "../state/actions";
+import { useCourse } from "../state/course";
 import type { CourseDoc, OtherTees, TeeLevel } from "../types";
 import { ChipPick, chipCls, Field, FOCUS, MenuRows, Slider, Toggle } from "./ui";
 
@@ -75,6 +75,8 @@ export function TeePadsControl({ t, own, ownLevel, many, onSet, lengths, testid 
           })}
         </div>
       )}
+      {/* (the alternates picked drawn faintly, as Alternates faded draws them all) */}
+      {value === "custom" && picked.length > 0 && <div className="mt-2" data-testid={`${testid}-fade-picked`}><Toggle label="Faded" checked={t.otherTees === "faded"} onChange={v => onSet({ otherTees: v ? "faded" : undefined })} /></div>}
       {lengths && (value === "own" || value === "custom") && <div className="mt-2"><Toggle label={lengths} checked={!!t.allLengths} onChange={v => onSet({ allLengths: v || undefined })} /></div>}
     </>
   );
@@ -89,19 +91,21 @@ export function TeePadsPick({ forMap, t, fade, onSet, onFade, lengths, testid }:
   const doc = useCourse(c => c.doc);
   const layout = forMap ? mapLayoutOf(doc) : activeLayout(doc);
   if (!doc.items.some(i => i.type === "tee")) return null;
-  const pick = (id: string) => (forMap ? changeDoc(d => ({ style: { ...d.style, mapLayout: id } })) : pickLayout(id));
+  const pick = (id: string) => (forMap ? pickMapLayout(id) : pickLayout(id));
+  // (every tee has its layout: a sign or page is its tee's by picking it here)
+  const all = layoutsOf(doc);
   return (
     <div data-testid={testid}>
-      {doc.layouts.length > 1 && (
+      {all.length > 1 && (
         <Field label={forMap ? "Main layout" : "Layout"} hint={forMap ? "Drawn on top, with the distances. The other tees' lines join it." : undefined}>
           <ChipPick label={forMap ? "Main layout" : "Layout"} testid={forMap ? "map-layout" : `${testid}-layout`} value={layout?.id ?? ""} onChange={pick}
-            options={doc.layouts.map(l => ({ value: l.id, label: l.name, color: teeColorOf(doc.style, l.tee) }))} />
+            options={all.map(l => ({ value: l.id, label: l.name, color: teeColorOf(doc.style, l.tee) }))} />
         </Field>
       )}
       <Field label="Tees" help="other-tees">
         <TeePadsControl t={t} own={layout?.name ?? null} ownLevel={ownLevelOf(doc, layout?.tee)} many={forMap} onSet={onSet} lengths={lengths} testid={testid} />
       </Field>
-      {teeShowOf(t) === "faded" && <Slider label="Alternates faded to" min={0.05} max={0.9} step={0.05} value={fade} onChange={v => onFade(v, false)} onDone={commit} format={v => `${Math.round(v * 100)}%`} />}
+      {(teeShowOf(t) === "faded" || (teeShowOf(t) === "custom" && t.otherTees === "faded")) && <Slider label="Alternates faded to" min={0.05} max={0.9} step={0.05} value={fade} onChange={v => onFade(v, false)} onDone={commit} format={v => `${Math.round(v * 100)}%`} />}
     </div>
   );
 }

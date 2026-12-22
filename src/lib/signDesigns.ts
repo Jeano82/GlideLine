@@ -100,7 +100,7 @@ const holeIn = (doc: CourseDoc, holeId: string, c: Ctx, parts: string[], b: Box,
   const map = holeMap(doc, holeId, { w: b.w, h: b.h }, opts, 1.5 * u, `${key}${holeId.slice(-4)}`, true);
   const clip = `${key}map${holeId.slice(-4)}`;
   const at = parts.length;
-  parts.push(`<clipPath id="${clip}"><rect x="${n(b.x)}" y="${n(b.y)}" width="${n(b.w)}" height="${n(b.h)}" rx="${n(r)}"/></clipPath><g clip-path="url(#${clip})" data-part="hole-map"><g transform="translate(${n(b.x)} ${n(b.y)})">${map.svg}</g></g>`);
+  parts.push(`<clipPath id="${clip}"><rect x="${n(b.x)}" y="${n(b.y)}" width="${n(b.w)}" height="${n(b.h)}" rx="${n(r)}"/></clipPath><g clip-path="url(#${clip})" data-part="hole-map"><g data-frame="${n(b.w)},${n(b.h)}" transform="translate(${n(b.x)} ${n(b.y)})">${map.svg}</g></g>`);
   if (line) parts.push(`<rect x="${n(b.x + line.width / 2)}" y="${n(b.y + line.width / 2)}" width="${n(b.w - line.width)}" height="${n(b.h - line.width)}" rx="${n(Math.max(0, r - line.width / 2))}" fill="none" stroke="${line.color}" stroke-width="${n(line.width)}"/>`);
   P.group(parts, at, "map");
   if (show("north")) parts.push(P.wrap("north", `<g transform="translate(${n(b.x + b.w - 26 * s)} ${n(b.y + 28 * s)}) rotate(${n(-map.rotation)})">${northArrow(0, 0, 14 * s, palette(sty))}</g>`));

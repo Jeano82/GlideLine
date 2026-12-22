@@ -12,7 +12,8 @@ import { followName, keepsItsSize, keepsItsTurn, sizedPlace, type Extra, type Pl
 import { autoRules, hiddenAtFirst, scorecardPlace, SHARED_PIECES, signOf, STAT_WORDS } from "../lib/teeSign";
 import { changeDoc, getDoc, updateHole, useEditor } from "../state/course";
 import type { CourseDoc, PrintExtra, SignPart, TextAlign, TextVAlign } from "../types";
-import { duplicateDesignSel, elementOf, elementLabel, isShown, moveDesignEl, patchImage, patchLabel, patchPage, patchText, removeDesignSel, setShown, sizeDesignEl } from "./PageEditor";
+import { leaderOf, type LeaderSet } from "../lib/leaders";
+import { duplicateDesignSel, elementOf, elementLabel, isShown, labelKindAll, labelLeads, labelSizeOf, moveDesignEl, patchImage, patchLabel, patchPage, patchText, removeDesignSel, setShown, sizeDesignEl } from "./PageEditor";
 
 export type TargetKey = "map" | "sign" | "page" | "card";
 type Box = { x: number; y: number; w: number; h: number };
@@ -31,8 +32,6 @@ export type Picked = {
   /** Its size: times its own, or (`pt`) the letters' size. */
   scale?: number;
   pt?: number;
-  /** A sign's hole picture: how far the map is zoomed in its frame (− and + zoom it, a drag slides it). */
-  zoom?: number;
   font?: string;
   color?: string;
   fill?: string;
@@ -51,6 +50,11 @@ export type Picked = {
   rot?: number;
   /** The holes something added is on (unset: every hole). */
   holes?: string[];
+  /** A label or symbol on the course map sized apart from its kind: every one of its kind, said
+   * (Apply to all hole numbers). */
+  allOf?: string;
+  /** A mark moved off its spot: its leader line's settings (`own`: what's its own). */
+  leader?: { set: LeaderSet; own: boolean };
   /** It can have a font, lettering color, panel color (each settable even when unset)... */
   has: { font: boolean; color: boolean; fill: boolean; bold: boolean; italic: boolean; align: boolean; text: boolean; url: boolean; opacity: boolean; size: boolean; turn: boolean; holes: boolean; box?: boolean };
   /** Delete takes it away (what was added) rather than hiding it. */
@@ -318,7 +322,11 @@ export const pickedOf = (doc: CourseDoc, t: TargetKey, id: string): Picked | nul
   if (t === "map") {
     const e = elementOf(doc, id);
     if (!e) return null;
-    if (e.kind === "label") return { label: elementLabel(doc, id), kind: "label", has: { ...none, size: false, opacity: false, turn: false }, removable: false, duplicable: false, changed: !!doc.style.labelAt?.[e.id], inherit: LABELS_FONT, lines: false };
+    if (e.kind === "label") {
+      const z = labelSizeOf(doc, e.id), at = doc.style.labelAt?.[e.id];
+      const leader = labelLeads(doc, e.id) && at && (at.dx || at.dy) ? { set: leaderOf(doc.style.leaders, at.leader), own: !!at.leader } : undefined;
+      return { label: elementLabel(doc, id), kind: "label", scale: z.size, allOf: Math.abs(z.own - 1) > 0.005 ? labelKindAll(doc, e.id) : undefined, leader, has: { ...none, size: true, opacity: false, turn: false }, removable: false, duplicable: false, changed: !!doc.style.labelAt?.[e.id], inherit: LABELS_FONT, lines: false };
+    }
     if (e.kind === "text") {
       const x = e.text;
       return { label: elementLabel(doc, id), kind: "text", pt: x.size, font: x.font, color: x.color, fill: x.bg, bold: x.bold, italic: x.italic, align: x.align, text: x.text, opacity: x.opacity, rot: x.rot, has: { ...none, font: true, color: true, fill: true, bold: true, italic: true, align: true, text: true }, removable: true, duplicable: true, changed: !!x.bg || !!x.rot || x.opacity !== undefined, inherit: LABELS_FONT, lines: true, placeholder: "Type here" };
@@ -345,7 +353,7 @@ export const pickedOf = (doc: CourseDoc, t: TargetKey, id: string): Picked | nul
   // (the hole's picture and the extra panel hold the map's own labels: their lettering isn't the piece's)
   const lettered = id !== "map" && id !== "spot", turn = !keepsItsTurn(id);
   return {
-    label: byId.get(id)!.label, kind: "piece", scale: p?.scale ?? 1, font: p?.font, color: p?.color, fill: p?.fill, bold: p?.bold, italic: p?.italic, opacity: p?.opacity, rot: turn ? p?.rot : undefined, text: words, align: p?.align, valign: p?.valign, inBox: id === "notes", zoom: t === "sign" && id === "map" ? p?.zoom ?? 1 : undefined,
+    label: byId.get(id)!.label, kind: "piece", scale: p?.scale ?? 1, font: p?.font, color: p?.color, fill: p?.fill, bold: p?.bold, italic: p?.italic, opacity: p?.opacity, rot: turn ? p?.rot : undefined, text: words, align: p?.align, valign: p?.valign, inBox: id === "notes",
     has: { ...none, size: !keepsItsSize(id), font: lettered, color: lettered, fill: true, bold: lettered, italic: lettered, align: id === "notes", text: words !== undefined, turn, box: id === "notes" }, removable: false, duplicable: false, changed: placeChanged(p),
     inherit: "The look's own", lines: id === "notes", placeholder: PLACEHOLDER[id]
   };
@@ -485,20 +493,6 @@ export const sizeWordsPicked = (t: TargetKey, id: string, f: number) => {
   return true;
 };
 
-/** A sign's hole picture zoomed `f` times in its frame (the frame as it is). */
-export const zoomPicked = (t: TargetKey, id: string, f: number) => {
-  if (t !== "sign" || id !== "map") return false;
-  const z = placeOf(getDoc(), t, id)?.zoom ?? 1;
-  setPlace(t, id, { zoom: r4(Math.max(0.3, Math.min(10, z * f))) });
-  return true;
-};
-/** A sign's hole picture slid in its frame by (dx, dy), in its frame's own units (`w` × `h`,
- * zoomed `zoom` times): the map moves with the pointer. */
-export const panPicked = (t: TargetKey, id: string, dx: number, dy: number, w: number, h: number, zoom: number) => {
-  const p = placeOf(getDoc(), t, id)?.pan ?? { x: 0, y: 0 };
-  setPlace(t, id, { pan: { x: r4(p.x - dx / (w * zoom)), y: r4(p.y - dy / (h * zoom)) } });
-};
-
 /** Sized `f` times about the page point `a` (which stays put); `box`: where it was. */
 export const sizePicked = (t: TargetKey, id: string, f: number, a: { x: number; y: number }, box: Box, W: number, H: number) => {
   const doc = getDoc(), ex = extraOf(doc, t, id);
@@ -608,7 +602,7 @@ export const resetPicked = (t: TargetKey, id: string) => {
     return;
   }
   const keep = placeOf(getDoc(), t, id)?.hidden;
-  setPlace(t, id, keep === undefined ? null : { dx: undefined, dy: undefined, scale: undefined, font: undefined, color: undefined, fill: undefined, bold: undefined, italic: undefined, rot: undefined, opacity: undefined, text: undefined, bw: undefined, bh: undefined, fs: undefined, align: undefined, valign: undefined, zoom: undefined, pan: undefined });
+  setPlace(t, id, keep === undefined ? null : { dx: undefined, dy: undefined, scale: undefined, font: undefined, color: undefined, fill: undefined, bold: undefined, italic: undefined, rot: undefined, opacity: undefined, text: undefined, bw: undefined, bh: undefined, fs: undefined, align: undefined, valign: undefined });
 };
 
 /** Everything on a printout's page, for Layers (the look's own first, then what was added); each
